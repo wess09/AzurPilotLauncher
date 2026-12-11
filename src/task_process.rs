@@ -51,17 +51,31 @@ impl TaskChild {
         if let Some(status) = self.status {
             return Ok(Some(status));
         }
-        if self.child.try_wait()?.is_some() {
+        #[cfg(windows)]
+        let root_status = self.child.try_wait()?;
+        #[cfg(unix)]
+        let root_status = self.child.inner().try_wait()?;
+        if root_status.is_some() {
             return self.wait().map(Some);
         }
         Ok(None)
     }
     pub fn kill(&mut self) -> io::Result<()> {
-        #[cfg(windows)]
         if self.status.is_some() {
             return Ok(());
         }
-        self.child.kill()
+        #[cfg(windows)]
+        {
+            self.child.kill()
+        }
+        #[cfg(unix)]
+        {
+            match self.child.kill() {
+                // 根命令和辅助进程可能已经自然退出，进程组不存在即已完成清理。
+                Err(error) if error.raw_os_error() == Some(nix::libc::ESRCH) => Ok(()),
+                result => result,
+            }
+        }
     }
     pub fn wait(&mut self) -> io::Result<ExitStatus> {
         if let Some(status) = self.status {
@@ -77,7 +91,13 @@ impl TaskChild {
             status
         };
         #[cfg(unix)]
-        let status = self.child.wait()?;
+        let status = {
+            let status = self.child.inner().wait()?;
+            // 先等待根命令，再终止进程组，不能在这里等待辅助进程自行关闭管道。
+            self.kill()?;
+            self.child.wait()?;
+            status
+        };
         self.status = Some(status);
         Ok(status)
     }
@@ -117,6 +137,10 @@ mod tests {
         };
         let dir = std::path::PathBuf::from(dir);
         let role = std::env::var("AZURPILOT_TASK_TEST_ROLE").unwrap();
+        if role == "finished_alone" {
+            fs::write(dir.join("root"), std::process::id().to_string()).unwrap();
+            std::process::exit(0);
+        }
         if role == "root" {
             let _worker = fixture(&dir, "worker").create_no_window().spawn().unwrap();
         }
@@ -163,12 +187,13 @@ mod tests {
         );
     }
 
-    #[cfg(windows)]
     fn check_finished_task(role: &str, expected_code: i32, poll: bool) {
+        #[cfg(windows)]
+        use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
         use std::{io::Read, sync::mpsc};
+        #[cfg(windows)]
         use winapi::um::{
-            handleapi::CloseHandle, processthreadsapi::OpenProcess, synchapi::WaitForSingleObject,
-            winnt::SYNCHRONIZE,
+            processthreadsapi::OpenProcess, synchapi::WaitForSingleObject, winnt::SYNCHRONIZE,
         };
         let dir = tempfile::tempdir().unwrap();
         let mut command = fixture(dir.path(), role);
@@ -190,8 +215,12 @@ mod tests {
             .parse::<u32>()
             .unwrap();
         // 持有句柄后再等待根进程，避免 PID 复用影响退出断言。
-        let worker = unsafe { OpenProcess(SYNCHRONIZE, 0, pid) };
-        assert!(!worker.is_null());
+        #[cfg(windows)]
+        let worker = {
+            let handle = unsafe { OpenProcess(SYNCHRONIZE, 0, pid) };
+            assert!(!handle.is_null());
+            unsafe { OwnedHandle::from_raw_handle(handle as _) }
+        };
         let status = if poll {
             loop {
                 if let Some(status) = child.try_wait().unwrap() {
@@ -209,28 +238,47 @@ mod tests {
             status,
             "repeat wait must preserve root status"
         );
+        #[cfg(windows)]
         assert_eq!(
-            unsafe { WaitForSingleObject(worker, 3000) },
+            unsafe { WaitForSingleObject(worker.as_raw_handle() as _, 3000) },
             0,
             "task worker leaked"
         );
-        unsafe {
-            CloseHandle(worker);
-        }
         rx.recv_timeout(Duration::from_secs(2))
             .expect("worker kept stdout open")
             .unwrap();
+        #[cfg(unix)]
+        {
+            let deadline = Instant::now() + Duration::from_secs(3);
+            loop {
+                let system = sysinfo::System::new_all();
+                match system.process(sysinfo::Pid::from_u32(pid)) {
+                    None => break,
+                    Some(process) if process.status() == sysinfo::ProcessStatus::Zombie => break,
+                    _ => {
+                        assert!(Instant::now() < deadline, "task worker leaked");
+                        thread::sleep(Duration::from_millis(20));
+                    }
+                }
+            }
+        }
     }
 
-    #[cfg(windows)]
     #[test]
     fn successful_task_reaps_remaining_worker_and_closes_pipe() {
         check_finished_task("finished", 0, false);
     }
 
-    #[cfg(windows)]
     #[test]
     fn polling_failed_task_reaps_worker_and_preserves_failure() {
         check_finished_task("failed", 37, true);
+    }
+
+    #[test]
+    fn completed_task_without_workers_succeeds() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut child = TaskChild::spawn(&mut fixture(dir.path(), "finished_alone")).unwrap();
+        assert!(child.wait().unwrap().success());
+        assert!(dir.path().join("root").is_file(), "fixture did not run");
     }
 }

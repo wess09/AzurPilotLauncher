@@ -2733,7 +2733,6 @@ fn find_percentage(s: &str) -> Option<f64> {
 mod tests {
     use super::*;
 
-    #[cfg(windows)]
     #[test]
     fn completed_command_does_not_wait_for_inherited_output_pipe() {
         let dir = tempfile::tempdir().unwrap();
@@ -2754,6 +2753,7 @@ mod tests {
         let _ = done.send(());
         watchdog.join().unwrap();
         assert!(result.is_ok(), "completed update failed: {result:?}");
+        assert!(dir.path().join("worker").is_file(), "fixture did not run");
     }
 
     #[test]
