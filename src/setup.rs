@@ -845,6 +845,9 @@ fn run_command(
             let _ = child.wait();
             bail!("Command execution timed out after {:?}", max_timeout);
         }
+        // 根命令结束就回收任务辅助进程。它们可能继承 stdout/stderr，
+        // 不能等管道 EOF 才检查根进程，否则会一直等到整阶段超时。
+        let task_finished = child.try_wait()?.is_some();
         // 短超时保证无输出时的取消与进度刷新也及时响应。
         match rx.recv_timeout(UPDATE_INTERVAL) {
             Ok((is_err, line)) => {
@@ -878,7 +881,7 @@ fn run_command(
             Err(RecvTimeoutError::Disconnected) => {
                 // 读取线程结束后仍需轮询子进程退出，避免它主动关闭输出
                 // 后继续运行时阻塞在 wait()，让取消与等待进度保持响应。
-                if child.try_wait()?.is_some() {
+                if task_finished {
                     break;
                 }
                 thread::sleep(UPDATE_INTERVAL);
@@ -2729,6 +2732,29 @@ fn find_percentage(s: &str) -> Option<f64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn completed_command_does_not_wait_for_inherited_output_pipe() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut command = Command::new(std::env::current_exe().unwrap());
+        command
+            .args(["--exact", "task_process::tests::task_fixture", "--nocapture"])
+            .env("AZURPILOT_TASK_TEST_DIR", dir.path())
+            .env("AZURPILOT_TASK_TEST_ROLE", "finished");
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let watchdog_cancel = cancelled.clone();
+        let (done, finished) = mpsc::channel();
+        let watchdog = thread::spawn(move || {
+            if finished.recv_timeout(Duration::from_secs(5)).is_err() {
+                watchdog_cancel.store(true, Ordering::SeqCst);
+            }
+        });
+        let result = run_command(&mut command, |_| {}, ScriptPhase::Git, &cancelled);
+        let _ = done.send(());
+        watchdog.join().unwrap();
+        assert!(result.is_ok(), "completed update failed: {result:?}");
+        assert!(dir.path().join("worker").is_file(), "fixture did not run");
+    }
 
     #[test]
     fn legacy_macos_repo_layout_migrates_once_and_keeps_data() {

@@ -101,6 +101,11 @@ impl BackendChild {
         self.child.try_wait()
     }
 
+    /// 只等待根命令；短命安装任务随后负责终止自己的残留辅助进程。
+    pub(crate) fn wait_root(&mut self) -> io::Result<ExitStatus> {
+        self.child.wait()
+    }
+
     pub(crate) fn kill(&mut self) -> io::Result<()> {
         if unsafe { TerminateJobObject(self.job.as_raw_handle() as _, 1) } == 0 {
             return Err(io::Error::last_os_error());
