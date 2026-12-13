@@ -21,10 +21,10 @@ IDS = ('git', 'adb')
 SCHEMA = 2
 CNB_BASE = 'https://cnb.cool/AzurPilot/AzurPilotLauncher/-/releases/download/1.0.0'
 GITHUB_BASE = 'https://github.com/wess09/AzurPilotLauncher/releases/download/runtime'
-# deploy 引导脚本直接从仓库 master raw 下载，跟随最新提交，不锁定版本。
+# 两个 raw 镜像下载同一后端提交。
 DEPLOY_RAW_BASES = [
-    'https://cnb.cool/AzurPilot/AzurPilot/-/git/raw/master',
-    'https://raw.githubusercontent.com/wess09/AzurPilot/master',
+    'https://cnb.cool/AzurPilot/AzurPilot/-/git/raw',
+    'https://raw.githubusercontent.com/wess09/AzurPilot',
 ]
 DEPLOY_TEMPLATES = (
     'config/deploy.template.yaml',
@@ -189,6 +189,19 @@ def verify_relocated(output, platform):
     subprocess.run([str(adb), 'version'], check=True, env=env)
 
 
+def deploy_manifest(source, revision, files):
+    return {
+        'bases': [f'{base}/{revision}' for base in DEPLOY_RAW_BASES],
+        'files': files,
+        'sha256': {
+            name: hashlib.sha256(subprocess.check_output(
+                ['git', 'cat-file', 'blob', f'{revision}:{name}'], cwd=source,
+            )).hexdigest()
+            for name in files
+        },
+    }
+
+
 def build(source, output, platform):
     revision = run('git', 'rev-parse', 'HEAD', cwd=source)
     files = deploy_files(source)
@@ -207,7 +220,7 @@ def build(source, output, platform):
         'schema': SCHEMA,
         'revision': revision,
         'platforms': {platform: records},
-        'deploy': {'bases': list(DEPLOY_RAW_BASES), 'files': files},
+        'deploy': deploy_manifest(source, revision, files),
     }
     (output / f'{platform}.json').write_text(json.dumps(fragment, indent=2), encoding='utf-8')
 

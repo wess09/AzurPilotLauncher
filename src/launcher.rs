@@ -103,6 +103,13 @@ struct Model {
     update: Option<updater::AvailableUpdate>,
 }
 
+#[derive(Debug, PartialEq, Eq)]
+enum BackendExit {
+    Obsolete,
+    PendingStart,
+    Claimed,
+}
+
 impl Model {
     fn new() -> Self {
         Self {
@@ -210,6 +217,19 @@ impl Model {
             self.view.progress = self.progress.latest.clone();
             self.touch();
         }
+    }
+
+    fn claim_backend_exit(&mut self, task: u64) -> BackendExit {
+        if self.exiting || !self.view.backend_running || self.view.task_id != task {
+            return BackendExit::Obsolete;
+        }
+        if self.active {
+            return BackendExit::PendingStart;
+        }
+        self.active = true;
+        self.view.phase = Phase::Stopping;
+        self.touch();
+        BackendExit::Claimed
     }
 
     fn finish(&mut self, task: u64, result: Result<()>) {
@@ -692,8 +712,9 @@ impl Launcher {
                         .and_then(|(_, b)| b.try_wait().ok().flatten())
                 };
                 if let Some(status) = exit_status {
-                    if !stop.load(Ordering::SeqCst) {
-                        controller.unexpected_exit(task, status.code());
+                    if stop.load(Ordering::SeqCst)
+                        || controller.unexpected_exit(task, status.code())
+                    {
                         break;
                     }
                 }
@@ -701,20 +722,14 @@ impl Launcher {
         });
     }
 
-    fn unexpected_exit(&self, task: u64, exit_code: Option<i32>) {
-        // Claim this session before joining its streams. A simultaneous stop wins safely.
-        {
-            let mut model = self.lock_model();
-            if model.active
-                || model.exiting
-                || !model.view.backend_running
-                || model.view.task_id != task
-            {
-                return;
-            }
-            model.active = true;
-            model.view.phase = Phase::Stopping;
-            model.touch();
+    // 返回 false 时启动任务还在提交状态，监控线程应在下一轮重试。
+    fn unexpected_exit(&self, task: u64, exit_code: Option<i32>) -> bool {
+        // Claim the session before joining its streams. A simultaneous stop wins safely.
+        let disposition = self.lock_model().claim_backend_exit(task);
+        match disposition {
+            BackendExit::Obsolete => return true,
+            BackendExit::PendingStart => return false,
+            BackendExit::Claimed => {}
         }
         let _ = self.stop_backend();
         let fallback = t!("launcher.backend_exited").to_string();
@@ -726,16 +741,16 @@ impl Launcher {
             m.view.operation = Some(Operation::Start);
             m.view.error = Some(fallback.clone());
             m.view.error_code = exit_code;
-            m.view.connection_error = m.view.error.clone();
+            m.view.connection_error = None;
             m.view.crash = Some(report);
             m.touch();
         });
+        crate::native_dialog::close_connection_dialog(&self.app);
         if let Some(window) = self.app.get_webview_window("main") {
-            let _ = navigate_to_backend_error(&window, self.port, &fallback);
+            let _ = window.destroy();
         }
-        // 独立崩溃报告窗口（PCL2 风格：人话摘要 + 可展开详情 + 下载日志）。
-        crate::native_dialog::show_crash_dialog(&self.app);
         let _ = show_launcher_home(&self.app);
+        crate::native_dialog::show_crash_dialog(&self.app);
 
         // 后端意外退出（如熔断退出码 76 等）时发送系统通知；点击通知唤起启动器主页
         let click_app = self.app.clone();
@@ -749,6 +764,7 @@ impl Launcher {
         if let Err(error) = crate::notify::display(&self.app, data, &click) {
             warn!("Failed to show backend exit notification: {error:#}");
         }
+        true
     }
 
     fn stop_backend(&self) -> Result<()> {
@@ -1448,6 +1464,19 @@ mod tests {
         m.finish(stop, Ok(()));
         assert!(m.begin(Operation::Repair).is_ok());
     }
+    #[test]
+    fn backend_exit_during_start_is_claimed_after_start_finishes() {
+        let mut model = ready();
+        let (task, _) = model.begin(Operation::Start).unwrap();
+        model.view.backend_running = true;
+
+        assert_eq!(model.claim_backend_exit(task), BackendExit::PendingStart);
+        model.finish(task, Ok(()));
+        assert_eq!(model.claim_backend_exit(task), BackendExit::Claimed);
+        assert_eq!(model.view.phase, Phase::Stopping);
+        assert_eq!(model.claim_backend_exit(task + 1), BackendExit::Obsolete);
+    }
+
     #[test]
     fn deployment_finishes_idle_and_requires_a_separate_start() {
         let mut model = ready();

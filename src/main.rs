@@ -449,7 +449,18 @@ fn download_log_file(
                         path = format!("{:?}", &path)
                     ))
                 })?;
-                fs::copy(&source_path_for_save, file_path)?;
+                let source = fs::File::open(&source_path_for_save)?;
+                if file_path.canonicalize().is_ok_and(|target| {
+                    source_path_for_save
+                        .canonicalize()
+                        .is_ok_and(|source| source == target)
+                }) {
+                    return Err(anyhow!("Log export must use a different destination"));
+                }
+                let parent = file_path.parent().context("Missing log export directory")?;
+                let mut destination = tempfile::NamedTempFile::new_in(parent)?;
+                write_redacted_log(std::io::BufReader::new(source), destination.as_file_mut())?;
+                destination.persist(file_path)?;
                 info!("Saved {} log to {:?}", log_name_for_save, file_path);
                 Ok(())
             })();
@@ -459,6 +470,39 @@ fn download_log_file(
         });
 
     Ok(filename)
+}
+
+/// Exports leave the source log intact, including older logs written before redaction.
+fn write_redacted_log(
+    source: impl std::io::BufRead,
+    mut destination: impl std::io::Write,
+) -> std::io::Result<()> {
+    static CREDENTIAL_FIELD: std::sync::LazyLock<regex::bytes::Regex> = std::sync::LazyLock::new(
+        || {
+            regex::bytes::Regex::new(
+            r#"(?i-u)\b(?:MirrorChyanCdk|mirror_chyan_cdk|cdk|Password|SSHUser|Authorization|(?:AP|ALAS)_WEBUI_TRUST_SECRET|access_token|refresh_token)["']?[ \t]*[:=][ \t]*"#,
+        )
+        .expect("valid credential field pattern")
+        },
+    );
+
+    let mut source = source;
+    let mut line = Vec::new();
+    while source.read_until(b'\n', &mut line)? != 0 {
+        if let Some(field) = CREDENTIAL_FIELD.find(&line) {
+            destination.write_all(&line[..field.end()])?;
+            destination.write_all(b"[REDACTED]")?;
+            if line.ends_with(b"\r\n") {
+                destination.write_all(b"\r\n")?;
+            } else if line.ends_with(b"\n") {
+                destination.write_all(b"\n")?;
+            }
+        } else {
+            destination.write_all(&line)?;
+        }
+        line.clear();
+    }
+    Ok(())
 }
 
 /// 生成今天的 GUI 日志文件名（{日期}_gui.txt，日期取本地时区）。
@@ -541,16 +585,21 @@ async fn download_log_archive(
     let total: u64 = files.iter().map(|(_, _, size)| *size).sum();
     let emitter = app_handle;
     tauri::async_runtime::spawn_blocking(move || {
-        let file = fs::File::create(&target).map_err(|e| e.to_string())?;
-        let mut zip = zip::ZipWriter::new(file);
+        let target = std::path::Path::new(&target);
+        let parent = target
+            .parent()
+            .ok_or_else(|| "Missing log export directory".to_owned())?;
+        let mut output = tempfile::NamedTempFile::new_in(parent).map_err(|e| e.to_string())?;
+        let mut zip = zip::ZipWriter::new(output.as_file_mut());
         let options = zip::write::SimpleFileOptions::default()
             .compression_method(zip::CompressionMethod::Deflated);
         let mut done: u64 = 0;
         for (path, name, size) in &files {
             zip.start_file(name.clone(), options.clone())
                 .map_err(|e| e.to_string())?;
-            let mut source = fs::File::open(path).map_err(|e| e.to_string())?;
-            std::io::copy(&mut source, &mut zip).map_err(|e| e.to_string())?;
+            let source = fs::File::open(path).map_err(|e| e.to_string())?;
+            write_redacted_log(std::io::BufReader::new(source), &mut zip)
+                .map_err(|e| e.to_string())?;
             done += size;
             let _ = emitter.emit_to(
                 "launcher",
@@ -559,7 +608,8 @@ async fn download_log_archive(
             );
         }
         zip.finish().map_err(|e| e.to_string())?;
-        if let Err(e) = reveal_in_file_manager(std::path::Path::new(&target)) {
+        output.persist(target).map_err(|e| e.to_string())?;
+        if let Err(e) = reveal_in_file_manager(target) {
             warn!("Failed to reveal log archive: {:?}", e);
         }
         Ok(files.len())
@@ -788,6 +838,17 @@ fn backend_url(port: u16) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn log_export_removes_legacy_credentials_and_preserves_other_lines() {
+        let input = b"INFO MirrorChyanCdk: fixture-key\r\nINFO useMirrorChyan: true\r\nWARN request?cdk=fixture-query\nWARN Authorization: Bearer fixture-token";
+        let mut output = Vec::new();
+        super::write_redacted_log(&input[..], &mut output).unwrap();
+        assert_eq!(
+            output,
+            b"INFO MirrorChyanCdk: [REDACTED]\r\nINFO useMirrorChyan: true\r\nWARN request?cdk=[REDACTED]\nWARN Authorization: [REDACTED]"
+        );
+    }
+
     use super::*;
     use tempfile::Builder as TempDirBuilder;
 

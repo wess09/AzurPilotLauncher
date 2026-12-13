@@ -569,6 +569,10 @@ pub fn repair_environment(
         cancel_requested.clone(),
         sources,
     )?;
+    // 首次启动会在拉取核心后同步项目依赖。
+    if !crate::components::core_checkout_present(&azurpilot_repo_dir()) {
+        return Ok(());
+    }
     refresh_git_environment();
     remove_venv_for_repair(&cancel_requested)?;
 

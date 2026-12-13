@@ -110,7 +110,7 @@ export function ConnectionWindow() {
           </div>
           <div className={styles.messageBoxInnerContent}>
             {detail && (
-              <pre className={styles.messageBoxLogCard} data-selectable>
+              <pre className={styles.messageBoxLogCard}>
                 {detail}
               </pre>
             )}

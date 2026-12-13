@@ -624,8 +624,6 @@ body {
   border-radius: 8px;
   border: 1px solid var(--colorNeutralStroke1);
   box-shadow: 0 20px 44px rgba(0, 0, 0, 0.28), 0 0 2px rgba(0, 0, 0, 0.12);
-  user-select: none;
-  -webkit-user-select: none;
 }
 .crashWindow .messageBoxContent {
   flex: 0 0 auto;
@@ -654,14 +652,16 @@ body {
   right: 0;
   height: 60px;
   z-index: 1;
-  cursor: move;
 }
-/* 弹窗文字全部不可选中（含原因卡片）。 */
-.connectionWindow {
+/* 独立错误窗口的标题和说明使用系统默认箭头，正文不可选中。 */
+.connectionWindow,
+.crashWindow {
+  cursor: default;
   user-select: none;
   -webkit-user-select: none;
 }
-.connectionWindow .messageBoxLogCard {
+.connectionWindow .messageBoxLogCard,
+.crashWindow .messageBoxBodyText {
   user-select: none;
   -webkit-user-select: none;
 }

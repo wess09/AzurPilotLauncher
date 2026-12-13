@@ -50,6 +50,15 @@ if (manifest.runtime) {
   if (!runtime.deploy?.bases?.length || !runtime.deploy?.files?.includes('deploy/installer.py') || runtime.deploy.bases.some(url => !url.startsWith('https://'))) {
     throw new Error('runtime 缺少 deploy 引导清单');
   }
+  const deployHashes = runtime.deploy.sha256;
+  if (deployHashes !== undefined && (
+    !deployHashes || typeof deployHashes !== 'object' || Array.isArray(deployHashes) ||
+    Object.keys(deployHashes).length !== runtime.deploy.files.length ||
+    runtime.deploy.files.some(file => !/^[a-f0-9]{64}$/.test(deployHashes[file] ?? '')) ||
+    runtime.deploy.bases.some(url => !url.endsWith('/' + runtime.revision))
+  )) {
+    throw new Error('runtime deploy 摘要或固定版本地址无效');
+  }
   if (!runtime.platforms || Object.keys(runtime.platforms).length === 0) throw new Error('runtime 缺少平台');
   for (const components of Object.values(runtime.platforms)) {
     if (!Array.isArray(components) || components.map(c => c.id).sort().join() !== ids.join()) {

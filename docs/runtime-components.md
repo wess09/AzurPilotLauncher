@@ -11,13 +11,14 @@
 | 字段 | 含义 |
 | --- | --- |
 | `schema` | 组件协议版本，当前为 `2` |
-| `revision` | 构建批次对应的后端完整 40 位提交号，仅作批次一致性与日志标识，不锁定 deploy 下载 |
+| `revision` | 构建批次对应的后端完整 40 位提交号，锁定所有引导文件的版本 |
 | `platforms` | 平台到组件数组的映射，每平台恰好 `git` 与 `adb` 两个组件 |
 | 组件 `sha256` | ZIP 的完整 SHA-256，亦用于内容寻址文件名和本地缓存 |
 | 组件 `size` | ZIP 精确字节数 |
 | 组件 `urls` | 按顺序尝试的 CNB、GitHub ZIP 地址，全部使用 HTTPS |
-| `deploy.bases` | 后端仓库 raw 基址（CNB `/-/git/raw/master` 与 GitHub raw `master`），跟随 master 浮动 |
+| `deploy.bases` | CNB 和 GitHub 上同一提交的 raw 基址 |
 | `deploy.files` | deploy 引导脚本与模板文件清单，由 CI 每轮构建刷新 |
+| `deploy.sha256` | 文件路径到 Git 提交内容 SHA-256 的映射，下载时校验 |
 
 `runtime.platforms` 发布 `windows-x86_64`、`linux-x86_64`、`macos-aarch64`。Windows ARM64 使用完整的 x64 git/ADB，通过系统 x64 兼容能力运行。其他架构若无构建产物，明确报错。
 
@@ -27,9 +28,9 @@
 | --- | --- |
 | `git` | Windows 为最新 MinGit（busybox 64-bit，经 git-for-windows latest release 解析）；macOS/Linux 为发行包布局。安装到 `.azurpilot/tools/git/`，包含对应平台的命令、执行助手和模板 |
 | `adb` | Google platform-tools 的 adb 及其 DLL/许可，安装到 `.azurpilot/tools/adb/` |
-| `deploy` | 非组件：清单列出 `deploy/**` 部署脚本与 `config/deploy.template*.yaml` 四个分系统模板的 raw 下载路径。启动器按 `DownloadSource` 排序双源逐文件下载（非空校验、原子写入），`config/` 下的 json 等其余文件一律不下载、不修改 |
+| `deploy` | 非组件：清单列出 `deploy/**` 部署脚本与 `config/deploy.template*.yaml` 四个分系统模板的 raw 下载路径。启动器按 `DownloadSource` 排序双源逐文件下载（固定提交、摘要校验），旧版清单的 `/master` 下载地址按清单提交号改写，`config/` 下的 json 等其余文件一律不下载、不修改 |
 
-普通部署时，deploy 引导文件按清单逐项检查，只下载缺失或为空的脚本和当前系统模板。全部就绪后才提交部署记录；中途失败后再次点击会补齐剩余文件。已有非空文件由 git 更新接管，普通部署不覆盖；显式环境修复会重新下载并替换清单中的全部 `deploy/` 脚本和当前系统模板。模板选择与后端 `get_deploy_template` 一致：Windows 用 `deploy.template.yaml`、macOS/Linux 用 `deploy.template-linux.yaml`，国内网络环境（系统简体中文且北京时间，或显式选择 CNB）自动改用对应 `-cn` 变体。
+核心尚未拉取且没有完整下载记录时，首次部署从清单下载全部引导脚本和当前系统模板，暂存齐备后与部署记录一并提交，避免执行旧安装包预置的脚本。后续普通部署只补齐缺失或为空的文件，已有脚本由 Git 更新接管。显式环境修复会重新下载并替换清单中的全部 `deploy/` 脚本和当前系统模板。模板选择与后端 `get_deploy_template` 一致：Windows 用 `deploy.template.yaml`、macOS/Linux 用 `deploy.template-linux.yaml`，国内网络环境（系统简体中文且北京时间，或显式选择 CNB）自动改用对应 `-cn` 变体。
 
 ## 部署与启动流程
 
@@ -52,13 +53,13 @@
 
 启动 gui.py 时清除旧的 `AZURPILOT_PREBUILT` 标记，只设置 `AZURPILOT_NO_UV_BOOTSTRAP=1`。后端使用正常源码模式，不再检查旧六组件协议。Git/ADB 保存在 `.azurpilot/tools/`，与 Python 的 `.venv` 生命周期分开。
 
-环境修复（首页确认后）：优先读取当前线上清单，忽略现有组件和 ZIP 缓存，重新联网下载 git/adb ZIP，经原有 ZIP SHA-256 校验后覆盖安装；同时从仓库 raw 源重新下载并逐文件原子替换清单中的全部 `deploy/` 脚本和当前系统模板，不再跳过已有非空文件。随后删除并重建 `.venv`（Python + requests + uv sync）。保留其他代码、用户配置（包括 `config/deploy.yaml` 与 JSON）、日志和清单外文件；下载失败或取消不会预先删除原组件、引导文件和有效缓存，已完成替换的引导文件保留。运行中必须先停止服务，修复完成后等待用户点击启动。
+环境修复（首页确认后）：优先读取当前线上清单，忽略现有组件和 ZIP 缓存，重新联网下载 git/adb ZIP，经原有 ZIP SHA-256 校验后覆盖安装；同时从清单锁定的提交重新下载全部 `deploy/` 脚本和当前系统模板，校验后随组件一并提交。核心存在时随后删除并重建 `.venv`（Python + requests + uv sync）。核心缺失时，引导文件修复完成后即可回到首页启动，由正常启动流程拉取核心并同步依赖。保留其他代码、用户配置（包括 `config/deploy.yaml` 与 JSON）、日志和清单外文件；组件提交前下载失败或取消会保留现有组件、引导文件和有效缓存。运行中必须先停止服务，修复完成后等待用户点击启动。
 
 ## 校验、取消与恢复
 
-组件 ZIP 下载经 SHA-256 与大小校验，正常部署可复用 `.azurpilot/cache/<sha256>.zip`，显式修复强制重新下载。启动前只检查所需文件是否齐全，不逐文件计算 SHA-256，也不按旧记录的文件长度判断版本变化。文件内容损坏时由用户执行环境修复重新下载覆盖。
+组件 ZIP 下载经 SHA-256 与大小校验，正常部署可复用 `.azurpilot/cache/<sha256>.zip`，显式修复强制重新下载。核心尚未拉取时，启动前按部署记录校验引导脚本和当前系统模板的 SHA-256。缺少摘要或内容不符会要求重新部署整套引导文件。已有核心时按文件是否齐全判断，文件内容损坏可通过环境修复重新下载覆盖。
 
-`.azurpilot/installed.json` 记录已部署文件，但不是显示“启动”的必需条件。没有安装记录的已有目录，会根据更新检查时缓存的 `runtime.deploy.files` 检查实际脚本，并识别现有模板或 `config/deploy.yaml`、Git/ADB 可执行文件；兼容旧 `.venv` 工具路径及已有配置中的有效路径。首次离线且没有清单缓存时使用启动必需脚本列表。Python、后端源码、资源与构建后的前端不属于“部署”按钮的就绪条件。
+`.azurpilot/installed.json` 记录已部署文件及首次完整下载的引导文件摘要。已有核心而没有安装记录的目录，会根据更新检查时缓存的 `runtime.deploy.files` 检查实际脚本，并识别现有模板或 `config/deploy.yaml`、Git/ADB 可执行文件；兼容旧 `.venv` 工具路径及已有配置中的有效路径。已有核心但没有清单缓存时使用内置的必需脚本列表。Python、后端源码、资源与构建后的前端不属于“部署”按钮的就绪条件。
 
 解压前拒绝路径穿越、绝对路径、符号链接、Windows 保留名与重复路径；写入前检查既有路径的链接与 reparse point。持久化 `journal.json` 保证提交阶段中断后可回滚恢复。
 

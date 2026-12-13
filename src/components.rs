@@ -3,8 +3,7 @@
 //! 部署阶段只下载两类内容：CI 打包的 `git`/`adb` 二进制组件（内容寻址
 //! ZIP，经事务提交），以及后端仓库 master 分支上的 deploy 部署脚本与
 //! `config/deploy.template*.yaml` 模板（清单由 CI 写入 stable.json 的
-//! `runtime.deploy`，启动器直连 CNB/GitHub raw 逐文件下载，跟随 master
-//! 浮动更新）。`config/` 下的 json 与其余文件一律不下载、不修改。
+//! `runtime.deploy`，启动器从 CNB/GitHub raw 下载同一提交并校验摘要）。`config/` 下的 json 与其余文件一律不下载、不修改。
 //!
 //! Python、依赖、源码与前端均不在部署范围：它们由启动阶段经内嵌 uv 与
 //! deploy 脚本（`deploy.git` / `deploy.app` / uv sync）自行安装拉取。
@@ -50,11 +49,13 @@ struct StableRuntimeEnvelope {
     runtime: Manifest,
 }
 
-/// deploy 引导下载信息：raw 基址（跟随 master）与文件清单，由 CI 生成。
+/// deploy 引导下载信息：固定提交的 raw 基址与文件摘要，由 CI 生成。
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
 pub(crate) struct DeployBootstrap {
     pub bases: Vec<String>,
     pub files: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sha256: Option<BTreeMap<String, String>>,
 }
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub(crate) struct Manifest {
@@ -76,6 +77,8 @@ struct Receipt {
     components: BTreeMap<String, InstalledComponent>,
     #[serde(default)]
     bootstrap_files: BTreeSet<String>,
+    #[serde(default)]
+    bootstrap_hashes: BTreeMap<String, String>,
 }
 #[derive(Deserialize, Serialize)]
 struct Change {
@@ -132,12 +135,41 @@ fn intact(root: &Path, installed: &InstalledComponent) -> bool {
         })
 }
 
+// 核心尚未落地时，只允许执行启动器完整下载并校验过的引导脚本。
+pub(crate) fn core_checkout_present(root: &Path) -> bool {
+    root.join("pyproject.toml").is_file()
+        && root.join("gui.py").is_file()
+        && root.join("module/api/app.py").is_file()
+}
+
+fn bootstrap_refresh_required(root: &Path, receipt: Option<&Receipt>) -> bool {
+    if core_checkout_present(root) {
+        return false;
+    }
+    let cancel = AtomicBool::new(false);
+    !receipt.is_some_and(|receipt| {
+        !receipt.bootstrap_files.is_empty()
+            && receipt.bootstrap_files.len() == receipt.bootstrap_hashes.len()
+            && receipt.bootstrap_files.iter().all(|name| {
+                secure_target(root, name)
+                    .and_then(|path| file_hash(&path, &cancel))
+                    .is_ok_and(|(hash, size)| {
+                        size > 0 && receipt.bootstrap_hashes.get(name) == Some(&hash)
+                    })
+            })
+    })
+}
+
 /// 部署是否必需：引导物（git/adb 组件与 deploy 脚本）缺失或未完成时为真。
 pub(crate) fn deployment_required(root: &Path) -> bool {
     if root.join(TRANSACTION).join("journal.json").exists() {
         return true;
     }
-    let Ok(receipt) = read_receipt(root) else {
+    let receipt = read_receipt(root).ok();
+    if bootstrap_refresh_required(root, receipt.as_ref()) {
+        return true;
+    }
+    let Some(receipt) = receipt else {
         return !existing_install_complete(root);
     };
     let bootstrap_missing = if receipt.bootstrap_files.is_empty() {
@@ -335,6 +367,23 @@ impl Manifest {
         for file in &self.deploy.files {
             bootstrap_path(file)?;
         }
+        if let Some(hashes) = &self.deploy.sha256 {
+            let revision_suffix = format!("/{}", self.revision);
+            if hashes.len() != self.deploy.files.len()
+                || self
+                    .deploy
+                    .files
+                    .iter()
+                    .any(|file| !hashes.get(file).is_some_and(|hash| valid_hash(hash)))
+                || self
+                    .deploy
+                    .bases
+                    .iter()
+                    .any(|base| !base.ends_with(&revision_suffix))
+            {
+                bail!(t!("components.invalid_manifest"));
+            }
+        }
         Ok(components)
     }
 }
@@ -515,13 +564,53 @@ fn apply_manifest(
             }
         }
     }
-    let bootstrap_files =
-        download_deploy_bootstrap(root, &manifest, client, &cancel, sources, repair, progress)?;
+    let fresh_plan_changed = !core_checkout_present(root)
+        && old.as_ref().is_some_and(|receipt| {
+            receipt.manifest.revision != manifest.revision
+                || receipt.manifest.deploy.files != manifest.deploy.files
+                || receipt.manifest.deploy.sha256 != manifest.deploy.sha256
+                || !receipt
+                    .bootstrap_files
+                    .contains(platform_template_file(sources))
+        });
+    let refresh_bootstrap =
+        repair || fresh_plan_changed || bootstrap_refresh_required(root, old.as_ref());
+    let bootstrap_root = if refresh_bootstrap {
+        transaction.join("new")
+    } else {
+        root.to_path_buf()
+    };
+    let bootstrap_files = download_deploy_bootstrap(
+        &bootstrap_root,
+        &manifest,
+        client,
+        &cancel,
+        sources,
+        refresh_bootstrap,
+        progress,
+    )?;
+    if refresh_bootstrap {
+        changed.extend(bootstrap_files.iter().cloned());
+    }
+    let bootstrap_hashes = if refresh_bootstrap {
+        bootstrap_files
+            .iter()
+            .map(|name| {
+                let path = secure_target(&bootstrap_root, name)?;
+                let (hash, _) = file_hash(&path, &cancel)?;
+                Ok((name.clone(), hash))
+            })
+            .collect::<Result<BTreeMap<_, _>>>()?
+    } else {
+        old.map(|receipt| receipt.bootstrap_hashes)
+            .unwrap_or_default()
+    };
     let receipt = Receipt {
         manifest: manifest.clone(),
         platform: platform(),
         components: installed,
         bootstrap_files,
+        bootstrap_hashes,
     };
     let target_receipt = transaction.join("new").join(RECEIPT);
     crate::fs_util::ensure_parent_dir(&target_receipt)?;
@@ -584,9 +673,8 @@ pub(crate) fn platform_template_file(sources: &Preferences) -> &'static str {
 
 /// 逐文件从仓库 raw 端点下载 deploy 引导脚本与当前系统的模板。
 ///
-/// 清单跟随 master：文件内容不锁定摘要，双源（国内优先 CNB）按序回退，
-/// 每个文件原子写入；任一必需文件全源失败时部署失败。
-/// 普通部署只补齐缺失/空文件，显式修复重新下载并替换全部清单文件。
+/// 双源按序回退，所有下载使用清单对应的提交。有发布摘要时必须校验。
+/// 普通部署只补齐缺失或空文件，刷新时由调用方暂存整套脚本后提交。
 fn download_deploy_bootstrap(
     root: &Path,
     manifest: &Manifest,
@@ -611,9 +699,10 @@ fn download_deploy_bootstrap(
     if manifest.deploy.bases.is_empty() || files.is_empty() {
         bail!(t!("components.invalid_manifest"));
     }
-    let ordered_bases = sources.download_source.order_urls(&manifest.deploy.bases);
+    let pinned_bases = bootstrap_download_bases(manifest)?;
+    let ordered_bases = sources.download_source.order_urls(&pinned_bases);
     let total = files.len();
-    for (index, name) in files.iter().enumerate() {
+    for (index, &name) in files.iter().enumerate() {
         ensure_not_cancelled(cancel)?;
         // 普通部署保留 Git 接管后的文件，显式修复覆盖已有脚本与系统模板。
         if !repair && bootstrap_file_ready(root, name) {
@@ -623,15 +712,49 @@ fn download_deploy_bootstrap(
             t!("components.downloading"),
             t!(
                 "components.bootstrap_detail",
-                file = *name,
+                file = name,
                 current = (index + 1).to_string(),
                 total = total.to_string()
             ),
             18.0 + (index as f64 + 1.0) / total as f64,
         ));
-        download_raw_file(root, name, &ordered_bases, client, cancel)?;
+        let expected_hash = manifest
+            .deploy
+            .sha256
+            .as_ref()
+            .map(|hashes| hashes[name].as_str());
+        download_raw_file(root, name, &ordered_bases, expected_hash, client, cancel)?;
     }
     Ok(files.into_iter().map(str::to_owned).collect())
+}
+
+// 兼容已发布的 schema 2 清单，但只访问它声明的提交，不直接请求 master。
+fn bootstrap_download_bases(manifest: &Manifest) -> Result<Vec<String>> {
+    let suffix = format!("/{}", manifest.revision);
+    manifest
+        .deploy
+        .bases
+        .iter()
+        .map(|base| {
+            let url = reqwest::Url::parse(base)?;
+            if url.query().is_some() || url.fragment().is_some() {
+                bail!("Deploy source must be a raw URL without a query or fragment");
+            }
+            if url.path().ends_with(&suffix) {
+                return Ok(base.clone());
+            }
+            if let Some(prefix) = base.strip_suffix("/master") {
+                return Ok(format!("{prefix}{suffix}"));
+            }
+            if cfg!(any(test, debug_assertions))
+                && url.scheme() == "http"
+                && matches!(url.host_str(), Some("127.0.0.1" | "localhost" | "[::1]"))
+            {
+                return Ok(base.clone());
+            }
+            bail!("Deploy source does not identify the manifest revision")
+        })
+        .collect()
 }
 
 /// 从 raw 基址下载单个文件并原子写入目标路径。
@@ -641,6 +764,7 @@ fn download_raw_file(
     root: &Path,
     name: &str,
     bases: &[&str],
+    expected_hash: Option<&str>,
     client: &Client,
     cancel: &Arc<AtomicBool>,
 ) -> Result<()> {
@@ -651,12 +775,20 @@ fn download_raw_file(
         let url = format!("{base}/{name}");
         let result = (|| -> Result<()> {
             let response = crate::cancel::request(client.get(&url), cancel)?.error_for_status()?;
-            let parent = crate::fs_util::ensure_parent_dir(&target).unwrap_or(root);
+            let parent = crate::fs_util::ensure_parent_dir(&target)?;
             let mut temporary = tempfile::NamedTempFile::new_in(parent)?;
-            let mut reader = crate::cancel::body(response, cancel.clone()).take(16 * 1024 * 1024);
+            const MAX_BOOTSTRAP_SIZE: u64 = 16 * 1024 * 1024;
+            let mut reader =
+                crate::cancel::body(response, cancel.clone()).take(MAX_BOOTSTRAP_SIZE + 1);
             let copied = std::io::copy(&mut reader, &mut temporary)?;
-            if copied == 0 {
-                bail!("Empty response");
+            if copied == 0 || copied > MAX_BOOTSTRAP_SIZE {
+                bail!("Invalid deploy file size: {copied} bytes");
+            }
+            if let Some(expected) = expected_hash {
+                let (actual, _) = file_hash(temporary.path(), cancel)?;
+                if !actual.eq_ignore_ascii_case(expected) {
+                    bail!("Deploy file SHA-256 mismatch");
+                }
             }
             temporary.as_file().sync_all()?;
             temporary.persist(&target).map_err(|error| error.error)?;
@@ -1065,12 +1197,22 @@ mod tests {
                     "config/deploy.template-linux.yaml".into(),
                     "config/deploy.template-linux-cn.yaml".into(),
                 ],
+                sha256: None,
             },
         }
     }
+    fn write_core_fixture(root: &Path) -> Result<()> {
+        fs::create_dir_all(root.join("module/api"))?;
+        fs::write(root.join("pyproject.toml"), "[project]")?;
+        fs::write(root.join("gui.py"), "# core entrypoint")?;
+        fs::write(root.join("module/api/app.py"), "# core API")?;
+        Ok(())
+    }
+
     fn apply(root: &Path, manifest: Manifest) -> Result<()> {
         recover(root)?;
-        // 组件事务测试预置全部引导文件；中断补齐由 HTTP 回归测试覆盖。
+        // 组件事务测试模拟已有核心，首次部署由 HTTP 回归测试覆盖。
+        write_core_fixture(root)?;
         for name in &manifest.deploy.files {
             let path = root.join(name);
             if !path.exists() {
@@ -1127,8 +1269,18 @@ mod tests {
         let manifest = fixture(root.path(), 1);
         apply(root.path(), manifest.clone()).unwrap();
         remember_manifest(root.path(), serde_json::to_value(&manifest).unwrap()).unwrap();
-        fs::remove_file(root.path().join(RECEIPT)).unwrap();
-        assert!(!root.path().join("gui.py").exists());
+        // 旧版部署记录即使列出了全部脚本，也没有确认整套脚本是下载的。
+        let receipt_path = root.path().join(RECEIPT);
+        let mut receipt: serde_json::Value =
+            serde_json::from_slice(&fs::read(&receipt_path).unwrap()).unwrap();
+        receipt.as_object_mut().unwrap().remove("bootstrap_hashes");
+        fs::write(&receipt_path, serde_json::to_vec(&receipt).unwrap()).unwrap();
+        // 安装包修复可能留下根目录文件，但删除核心模块。
+        fs::remove_file(root.path().join("module/api/app.py")).unwrap();
+        assert!(deployment_required(root.path()));
+        write_core_fixture(root.path()).unwrap();
+        fs::remove_file(receipt_path).unwrap();
+        assert!(core_checkout_present(root.path()));
         assert!(!root.path().join(".venv").exists());
         assert!(!deployment_required(root.path()));
         fs::remove_file(root.path().join("deploy/git.py")).unwrap();
@@ -1155,6 +1307,7 @@ mod tests {
             fs::write(path, "existing tool").unwrap();
         }
         remember_manifest(root.path(), serde_json::to_value(manifest).unwrap()).unwrap();
+        write_core_fixture(root.path()).unwrap();
         assert!(!deployment_required(root.path()));
         fs::remove_file(root.path().join(adb)).unwrap();
         assert!(deployment_required(root.path()));
@@ -1465,31 +1618,33 @@ mod tests {
     }
 
     #[test]
-    fn raw_bootstrap_download_uses_fallback_base_and_writes_file() {
+    fn raw_bootstrap_download_rejects_stale_bytes_and_uses_fallback_base() {
         let root = tempfile::tempdir().unwrap();
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let address = listener.local_addr().unwrap();
         let server = thread::spawn(move || {
-            let (mut stream, _) = listener.accept().unwrap();
-            let mut request = [0; 4096];
-            stream.read(&mut request).unwrap();
-            let body = b"print('installer')";
-            write!(
-                stream,
-                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-                body.len()
-            )
-            .unwrap();
-            stream.write_all(body).unwrap();
+            for body in [b"stale script".as_slice(), b"print('installer')".as_slice()] {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut request = [0; 4096];
+                stream.read(&mut request).unwrap();
+                write!(
+                    stream,
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    body.len()
+                )
+                .unwrap();
+                stream.write_all(body).unwrap();
+            }
         });
         let bases = vec![
-            format!("http://127.0.0.1:9/unreachable"),
-            format!("http://{address}"),
+            format!("http://{address}/stale"),
+            format!("http://{address}/current"),
         ];
         download_raw_file(
             root.path(),
             "deploy/installer.py",
             &bases.iter().map(String::as_str).collect::<Vec<_>>(),
+            Some(&format!("{:x}", Sha256::digest(b"print('installer')"))),
             &client().unwrap(),
             &Arc::new(AtomicBool::new(false)),
         )
@@ -1502,7 +1657,18 @@ mod tests {
     }
 
     #[test]
-    fn interrupted_bootstrap_retries_only_missing_files_even_when_installer_exists() {
+    fn legacy_manifest_downloads_the_published_revision_instead_of_master() {
+        let root = tempfile::tempdir().unwrap();
+        let mut manifest = fixture(root.path(), 1);
+        manifest.deploy.bases = vec!["https://example.com/raw/master".into()];
+        assert_eq!(
+            bootstrap_download_bases(&manifest).unwrap(),
+            vec![format!("https://example.com/raw/{}", manifest.revision)]
+        );
+    }
+
+    #[test]
+    fn first_deployment_replaces_legacy_bootstrap_as_a_set() {
         fn server(
             responses: Vec<(u16, &'static str)>,
         ) -> (String, thread::JoinHandle<Vec<String>>) {
@@ -1551,15 +1717,31 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let mut manifest = fixture(root.path(), 1);
         fs::create_dir_all(root.path().join("deploy")).unwrap();
-        fs::write(root.path().join(BOOTSTRAP_MARKER), "# already downloaded").unwrap();
+        fs::write(root.path().join(BOOTSTRAP_MARKER), "# bundled installer").unwrap();
+        fs::write(root.path().join("deploy/git.py"), "# bundled git script").unwrap();
         fs::create_dir_all(root.path().join("config")).unwrap();
         fs::write(root.path().join("config/user.json"), "keep").unwrap();
         let sources = Preferences {
             download_source: DownloadSource::Github,
             ..Default::default()
         };
-        let (base, first) = server(vec![(200, "# git bootstrap"), (503, "unavailable")]);
-        manifest.deploy.bases = vec![base];
+        manifest.deploy.sha256 = Some(
+            manifest
+                .deploy
+                .files
+                .iter()
+                .map(|name| {
+                    let content: &[u8] = match name.as_str() {
+                        BOOTSTRAP_MARKER => b"# new installer",
+                        "deploy/git.py" => b"# new git script",
+                        _ => b"Deploy: {}",
+                    };
+                    (name.clone(), format!("{:x}", Sha256::digest(content)))
+                })
+                .collect(),
+        );
+        let (base, first) = server(vec![(200, "# new installer"), (503, "unavailable")]);
+        manifest.deploy.bases = vec![format!("{base}/{}", manifest.revision)];
         let attempt = apply_manifest(
             root.path(),
             &mut |_| {},
@@ -1574,9 +1756,17 @@ mod tests {
         assert_eq!(first.join().unwrap().len(), 2);
         assert!(deployment_required(root.path()));
         assert!(!root.path().join(RECEIPT).exists());
+        assert_eq!(
+            fs::read_to_string(root.path().join(BOOTSTRAP_MARKER)).unwrap(),
+            "# bundled installer"
+        );
 
-        let (base, retry) = server(vec![(200, "Deploy: {}")]);
-        manifest.deploy.bases = vec![base];
+        let (base, retry) = server(vec![
+            (200, "# new installer"),
+            (200, "# new git script"),
+            (200, "Deploy: {}"),
+        ]);
+        manifest.deploy.bases = vec![format!("{base}/{}", manifest.revision)];
         recover(root.path()).unwrap();
         apply_manifest(
             root.path(),
@@ -1590,18 +1780,24 @@ mod tests {
         )
         .unwrap();
         let requests = retry.join().unwrap();
-        assert_eq!(requests.len(), 1);
-        assert!(requests[0].contains(platform_template_file(&sources)));
+        assert_eq!(requests.len(), 3);
+        assert!(requests[0].contains(BOOTSTRAP_MARKER));
+        assert!(requests[1].contains("deploy/git.py"));
+        assert!(requests[2].contains(platform_template_file(&sources)));
         assert!(!deployment_required(root.path()));
         assert_eq!(
             fs::read_to_string(root.path().join(BOOTSTRAP_MARKER)).unwrap(),
-            "# already downloaded"
+            "# new installer"
+        );
+        assert_eq!(
+            fs::read_to_string(root.path().join("deploy/git.py")).unwrap(),
+            "# new git script"
         );
         assert_eq!(
             fs::read_to_string(root.path().join("config/user.json")).unwrap(),
             "keep"
         );
-        fs::remove_file(root.path().join("deploy/git.py")).unwrap();
+        fs::write(root.path().join("deploy/git.py"), "# replaced script").unwrap();
         assert!(deployment_required(root.path()));
     }
 

@@ -9,7 +9,7 @@ import io
 from unittest.mock import patch
 from pathlib import Path
 
-from build_components import archive, merge as merge_components, deploy_files
+from build_components import archive, merge as merge_components, deploy_files, deploy_manifest
 from merge_stable_manifest import merge, fetch_manifest
 
 
@@ -63,6 +63,24 @@ class ComponentPackagingTest(unittest.TestCase):
             subprocess.run(['git', '-C', str(root), 'add', '.'], check=True)
             self.assertEqual(deploy_files(root), ['config/deploy.template.yaml', 'deploy/installer.py'])
 
+    def test_deploy_manifest_pins_and_hashes_committed_bytes(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            subprocess.run(['git', 'init', '--quiet', str(root)], check=True)
+            name = 'deploy/installer.py'
+            (root / name).parent.mkdir()
+            (root / name).write_bytes(b'committed content')
+            subprocess.run(['git', 'add', name], cwd=root, check=True)
+            subprocess.run(
+                ['git', '-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.com',
+                 'commit', '--quiet', '-m', 'fixture'], cwd=root, check=True,
+            )
+            revision = subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=root, text=True).strip()
+            (root / name).write_bytes(b'working tree content')
+            manifest = deploy_manifest(root, revision, [name])
+            self.assertEqual(manifest['sha256'], {name: hashlib.sha256(b'committed content').hexdigest()})
+            self.assertTrue(all(base.endswith('/' + revision) for base in manifest['bases']))
+
     def test_worker_validator_accepts_schema_two_and_rejects_old_components(self):
         script = (Path(__file__).resolve().parents[1] / 'cf-worker/deploy.sh').read_text(encoding='utf-8')
         validator = script.split("<<'JS'\n", 1)[1].split('\nJS', 1)[0]
@@ -79,6 +97,13 @@ class ComponentPackagingTest(unittest.TestCase):
                 path.write_text(json.dumps({'version': '3.0.2', 'platforms': {'windows-x86_64': {}}, 'runtime': runtime}), encoding='utf-8')
                 return subprocess.run(['node', '-', str(path)], input=validator, encoding='utf-8', capture_output=True).returncode
             self.assertEqual(validate(), 0)
+            runtime['deploy']['sha256'] = {'deploy/installer.py': 'c' * 64}
+            self.assertNotEqual(validate(), 0)
+            runtime['deploy']['bases'] = ['https://example.com/raw/' + runtime['revision']]
+            self.assertEqual(validate(), 0)
+            runtime['deploy']['sha256']['deploy/installer.py'] = 'bad digest'
+            self.assertNotEqual(validate(), 0)
+            runtime['deploy']['sha256']['deploy/installer.py'] = 'c' * 64
             runtime['schema'] = 1
             self.assertNotEqual(validate(), 0)
             runtime['schema'] = 2
