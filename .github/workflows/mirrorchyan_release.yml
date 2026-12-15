@@ -7,6 +7,11 @@ on:
         default: ''
         required: false
         type: string
+      platforms:
+        description: 逗号分隔的平台标识；留空保留手动全平台上传行为。
+        default: ''
+        required: false
+        type: string
 
 permissions:
   contents: read
@@ -23,34 +28,42 @@ jobs:
           - rid: AzurPilotLauncher
             os: win
             arch: x64
+            platform: windows-x86_64
             filename: 'AzurPilot_Setup_*_x64.exe'
           - rid: AzurPilotLauncher
             os: win
             arch: arm64
+            platform: windows-aarch64
             filename: 'AzurPilot_Setup_*_arm64.exe'
           - rid: AzurPilotLauncher
             os: macos
             arch: arm64
+            platform: darwin-aarch64
             filename: 'AP-macOS-arm64.tar.xz'
           - rid: AzurPilotLauncher
             os: linux
             arch: x64
+            platform: linux-x86_64
             filename: 'AzurPilot-Linux-x86_64.tar.xz'
           - rid: AzurPilotLauncherUpdater
             os: win
             arch: x64
+            platform: windows-x86_64
             filename: 'azurpilot-windows-x86_64-*.exe'
           - rid: AzurPilotLauncherUpdater
             os: win
             arch: arm64
+            platform: windows-aarch64
             filename: 'azurpilot-windows-aarch64-*.exe'
           - rid: AzurPilotLauncherUpdater
             os: macos
             arch: arm64
+            platform: darwin-aarch64
             filename: 'azurpilot-darwin-aarch64-*'
           - rid: AzurPilotLauncherUpdater
             os: linux
             arch: x64
+            platform: linux-x86_64
             filename: 'azurpilot-linux-x86_64-*'
     steps:
       - name: Register log masks
@@ -66,6 +79,7 @@ jobs:
           done
           echo "::add-mask::$GITHUB_REPOSITORY"
       - uses: MirrorChyan/uploading-action@v1
+        if: ${{ inputs.platforms == '' || contains(format(',{0},', inputs.platforms), format(',{0},', matrix.platform)) }}
         with:
           filetype: latest-release
           filename: ${{ matrix.filename }}
