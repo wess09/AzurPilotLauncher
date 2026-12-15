@@ -82,6 +82,37 @@ export interface LauncherSettings {
   useMirrorChyan: boolean;
   mirrorChyanCdk: string | null;
 }
+export type DiagnosticStepKind = "internet" | "dns" | "connectivity";
+/** 检查计划中的单个步骤；前端按顺序逐项请求结果。 */
+export interface DiagnosticStep {
+  kind: DiagnosticStepKind;
+  id: string;
+  /** 互联网步骤为说明文字，DNS 步骤为主机名，连通性步骤为完整 HTTPS 地址。 */
+  target: string;
+}
+/** 互联网可用性步骤中单个站点的探测结果。 */
+export interface InternetProbeResult {
+  id: "baidu" | "google";
+  ok: boolean;
+  durationMs: number;
+  status: number | null;
+  error: string | null;
+}
+/** 单个步骤的执行结果，对应后端 DiagnosticStepResult。 */
+export interface DiagnosticStepResult {
+  kind: DiagnosticStepKind;
+  id: string;
+  target: string;
+  ok: boolean;
+  durationMs: number;
+  error: string | null;
+  addresses: string[];
+  status: number | null;
+  /** 仅互联网步骤：百度、Google 各自的探测结果。 */
+  probes?: InternetProbeResult[];
+  /** "pollution" 表示 DNS 返回了私有/保留地址，疑似污染。 */
+  flag?: string | null;
+}
 export const busy = (s: Snapshot) =>
   [
     "checking",

@@ -31,6 +31,8 @@ mod launcher_protocol;
 mod native_dialog;
 /// 后端前端构建所需的 Node.js 检测与便携运行时自动下载。
 mod nodejs;
+/// 设置页的「检查网络」：DNS 解析与 HTTPS 连通性诊断。
+mod network_diagnose;
 /// 平台原生通知与点击回调。
 mod notify;
 /// “阻止计算机自动睡眠”设置对应的三平台电源锁。
@@ -53,6 +55,8 @@ mod crash_report;
 mod setup;
 /// 窗口工具（控制台附着状态等平台辅助）。
 mod window_util;
+/// 提权 WebView2 的 `<input type="file">` 宿主侧桥接。
+mod webui_file_bridge;
 
 #[macro_use]
 extern crate rust_i18n;
@@ -818,12 +822,17 @@ if (!window.azurpilot_launcher_injected) {
             reader.readAsDataURL(blob);
         };
 __AZURPILOT_TITLEBAR_SCRIPT__
+__AZURPILOT_FILE_BRIDGE_SCRIPT__
     })();
 }
 "#
         .replace(
             "__AZURPILOT_TITLEBAR_SCRIPT__",
             &main_window_titlebar_injection_script(),
+        )
+        .replace(
+            "__AZURPILOT_FILE_BRIDGE_SCRIPT__",
+            &webui_file_bridge::webui_file_bridge_script(),
         );
         // 注入失败不影响页面本身功能，仅记录日志。
         if let Err(e) = webview.eval(&injected_js) {

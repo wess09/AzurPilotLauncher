@@ -48,10 +48,12 @@ import {
 } from "@fluentui/react-components";
 import { command, SETTINGS_CHANGED_EVENT } from "./bridge";
 import { TinyColor } from "@ctrl/tinycolor";
+import type { Translator } from "./i18n";
 import type { LauncherSettings } from "./types";
 import { normalizeHex } from "./theme";
 import styles from "./launcher.module.css";
 import { useInstantDialog } from "./useInstantDialog";
+import { NetworkDiagnostics } from "./NetworkDiagnostics";
 
 // UI 语言选项；label 用各语言母语名（惯例不翻译），value 为 locale 码。
 export const languageOptions = [
@@ -100,6 +102,7 @@ function SettingCard({
 
 // 设置弹窗：开关即时生效（settings_set 保存并应用副作用），失败回滚。
 export function SettingsDialog({
+  t,
   title,
   platform,
   interfaceGroupLabel,
@@ -143,8 +146,10 @@ export function SettingsDialog({
   onAudioChange,
   onDisableBackgroundVideoChange,
   onCustomBackgroundVideoChange,
+  onCheckNetwork,
   onClose,
 }: {
+  t: Translator;
   title: string;
   platform: string;
   interfaceGroupLabel: string;
@@ -188,6 +193,7 @@ export function SettingsDialog({
   onAudioChange?: (enabled: boolean) => void;
   onDisableBackgroundVideoChange?: (disabled: boolean) => void;
   onCustomBackgroundVideoChange?: (path: string | null) => void;
+  onCheckNetwork: () => void;
   onClose: () => void;
 }) {
   const [settings, setSettings] = useState<LauncherSettings | null>(null);
@@ -535,6 +541,8 @@ export function SettingsDialog({
                     </SettingCard>
                   );
                 })}
+                <div className={styles.settingsGroupTitle}>{t("settings_group_network")}</div>
+                <NetworkDiagnostics t={t} onOpen={onCheckNetwork} />
                 <div className={styles.settingsGroupTitle}>{startupGroupLabel}</div>
                 <SettingCard icon={Flash16Regular}
                   title={platform === "windows" ? launchOnStartupLabel : `${launchOnStartupLabel}（${unsupportedLabel}）`}>

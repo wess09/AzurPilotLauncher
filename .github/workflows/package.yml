@@ -166,40 +166,48 @@ jobs:
           path: runtime-artifacts
       - name: Validate complete runtime manifest
         run: python tools/build_components.py --merge runtime-artifacts --output runtime-manifest.json
-      - name: Upload immutable component archives to GitHub
+      - name: Upload immutable component archives to GitHub and CNB in parallel
         shell: bash
         run: |
-          set -euo pipefail
-          gh release view runtime >/dev/null 2>&1 || gh release create runtime --title 'Runtime components' --notes 'CI-built runtime archives. The manifest is published only in launcher stable.json.' --prerelease
-          shopt -s nullglob
-          files=(runtime-artifacts/component-*.zip)
-          existing="$(gh release view runtime --json assets --jq '.assets[].name')"
-          for file in "${files[@]}"; do
-            if grep -Fxq "$(basename "$file")" <<<"$existing"; then continue; fi
-            gh release upload runtime "$file"
-          done
-      - name: Upload immutable component archives to CNB
-        shell: bash
-        run: |
-          set -euo pipefail
-          : "${CNB_TOKEN:?Set CNB_TOKEN secret}"
-          cli="${RUNNER_TEMP}/git-cnb"
-          auth=(-H "Authorization: token ${CNB_TOKEN}" -H 'Accept: application/vnd.cnb.api+json')
-          release_json="$(curl -fsS "${auth[@]}" "${CNB_API}/${CNB_REPO}/-/releases/tags/${CNB_RELEASE_TAG}")"
-          [[ -n "$(jq -r '.id // empty' <<<"$release_json")" ]]
-          shopt -s nullglob
-          for file in runtime-artifacts/component-*.zip; do
-            name="$(basename "$file")"
-            # 内容摘要进入文件名，存在即复用；保留旧组件供旧清单和修复任务下载。
-            if jq -e --arg name "$name" '.assets[]? | select(.name == $name)' <<<"$release_json" >/dev/null; then
-              continue
-            fi
-            if [[ ! -x "$cli" ]]; then
-              curl -fsSL "https://cnb.cool/looc/git-cnb/-/releases/download/${CNB_CLI_VERSION}/git-cnb_linux_amd64" -o "$cli"
-              chmod +x "$cli"
-            fi
-            "$cli" --repo="$CNB_REPO" release asset-upload -t "$CNB_RELEASE_TAG" -f "$file"
-          done
+          set -uo pipefail
+          upload_github() (
+            set -euo pipefail
+            gh release view runtime >/dev/null 2>&1 || gh release create runtime --title 'Runtime components' --notes 'CI-built runtime archives. The manifest is published only in launcher stable.json.' --prerelease
+            shopt -s nullglob
+            files=(runtime-artifacts/component-*.zip)
+            existing="$(gh release view runtime --json assets --jq '.assets[].name')"
+            for file in "${files[@]}"; do
+              if grep -Fxq "$(basename "$file")" <<<"$existing"; then continue; fi
+              gh release upload runtime "$file"
+            done
+          )
+          upload_cnb() (
+            set -euo pipefail
+            : "${CNB_TOKEN:?Set CNB_TOKEN secret}"
+            cli="${RUNNER_TEMP}/git-cnb"
+            auth=(-H "Authorization: token ${CNB_TOKEN}" -H 'Accept: application/vnd.cnb.api+json')
+            release_json="$(curl -fsS "${auth[@]}" "${CNB_API}/${CNB_REPO}/-/releases/tags/${CNB_RELEASE_TAG}")"
+            [[ -n "$(jq -r '.id // empty' <<<"$release_json")" ]]
+            shopt -s nullglob
+            for file in runtime-artifacts/component-*.zip; do
+              name="$(basename "$file")"
+              # 内容摘要进入文件名，存在即复用；保留旧组件供旧清单和修复任务下载。
+              if jq -e --arg name "$name" '.assets[]? | select(.name == $name)' <<<"$release_json" >/dev/null; then
+                continue
+              fi
+              if [[ ! -x "$cli" ]]; then
+                curl -fsSL "https://cnb.cool/looc/git-cnb/-/releases/download/${CNB_CLI_VERSION}/git-cnb_linux_amd64" -o "$cli"
+                chmod +x "$cli"
+              fi
+              "$cli" --repo="$CNB_REPO" release asset-upload -t "$CNB_RELEASE_TAG" -f "$file"
+            done
+          )
+          upload_github & github_pid=$!
+          upload_cnb & cnb_pid=$!
+          failed=0
+          wait "$github_pid" || { echo "::error::GitHub 组件上传失败" >&2; failed=1; }
+          wait "$cnb_pid" || { echo "::error::CNB 组件上传失败" >&2; failed=1; }
+          exit "$failed"
       - name: Merge runtime into launcher stable.json and publish static assets
         shell: bash
         run: |
@@ -649,7 +657,9 @@ jobs:
 
   deploy-launcher-update:
     if: (github.ref_type == 'tag' && !contains(github.ref_name, '-')) || (github.event_name == 'push' && github.ref == 'refs/heads/main')
-    needs: [package, publish-runtime-components]
+    # 只依赖启动器打包；与运行组件发布共用 launcher-stable-manifest 并发锁，
+    # 避免某个平台的运行组件任务波动阻塞启动器版本发布。
+    needs: [package]
     permissions:
       contents: write
       actions: write
@@ -776,50 +786,44 @@ jobs:
           for platform_key in sorted(platforms):
               print(f"  {platform_key}: sha256={platforms[platform_key]['sha256']}")
           PY
-      - name: Upload versioned launcher payloads to GitHub Release
+      - name: Upload versioned launcher payloads to GitHub, R2 and CNB in parallel
+        shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ github.ref_type == 'tag' && github.ref_name || 'canary' }}
-        run: gh release upload "$RELEASE_TAG" launcher-updater-r2/azurpilot-* --clobber
-      - name: Trigger MirrorChyanUploading
-        if: github.ref_type == 'tag'
-        shell: bash
-        env:
-          GH_TOKEN: ${{ github.token }}
-          RELEASE_TAG: ${{ github.ref_name }}
-        run: |
-          gh workflow run --repo "$GITHUB_REPOSITORY" mirrorchyan_release.yml -f tag="$RELEASE_TAG"
-          gh workflow run --repo "$GITHUB_REPOSITORY" mirrorchyan_release_note.yml -f tag="$RELEASE_TAG"
-      - name: Upload versioned payloads to R2
-        env:
           RELEASE_VERSION: ${{ github.ref_type == 'tag' && github.ref_name || needs.package.outputs.canary-version }}
-        run: |
-          set -eu
-          version="${RELEASE_VERSION#v}"
-          root="launcher-updater-r2"
-          for file in "${root}"/azurpilot-*; do
-            [ -f "${file}" ] || continue
-            name="$(basename "${file}")"
-            aws s3 cp "${file}" "s3://${R2_BUCKET}/${R2_PREFIX}/${version}/${name}" \
-              --endpoint-url "${R2_ENDPOINT}" \
-              --region "${R2_REGION}" \
-              --cache-control "public, max-age=31536000, immutable" \
-              --only-show-errors
-          done
-      # 上传到 CNB Release（多个平台产物并行）。
-      - name: Upload launcher payloads to CNB release
-        env:
           CNB_TOKEN: ${{ secrets.CNB_TOKEN }}
-        shell: bash
         run: |
-          set -euo pipefail
-          files=(launcher-updater-r2/azurpilot-*)
-          if [[ ! -e "${files[0]}" ]]; then
-            echo "::error::launcher-updater-r2 中没有构建产物" >&2
-            exit 1
-          fi
-
-          upload_cnb() {
+          set -uo pipefail
+          upload_github() (
+            set -euo pipefail
+            gh release upload "$RELEASE_TAG" launcher-updater-r2/azurpilot-* --clobber
+          )
+          upload_r2() (
+            set -euo pipefail
+            version="${RELEASE_VERSION#v}"
+            root="launcher-updater-r2"
+            pids=()
+            for file in "${root}"/azurpilot-*; do
+              [ -f "${file}" ] || continue
+              name="$(basename "${file}")"
+              aws s3 cp "${file}" "s3://${R2_BUCKET}/${R2_PREFIX}/${version}/${name}" \
+                --endpoint-url "${R2_ENDPOINT}" \
+                --region "${R2_REGION}" \
+                --cache-control "public, max-age=31536000, immutable" \
+                --only-show-errors &
+              pids+=($!)
+            done
+            for pid in "${pids[@]}"; do wait "$pid"; done
+          )
+          # 上传到 CNB Release（多个平台产物并行）。
+          upload_cnb() (
+            set -euo pipefail
+            files=(launcher-updater-r2/azurpilot-*)
+            if [[ ! -e "${files[0]}" ]]; then
+              echo "::error::launcher-updater-r2 中没有构建产物" >&2
+              return 1
+            fi
             if [[ -z "${CNB_TOKEN:-}" ]]; then
               echo "::error::缺少 CNB_TOKEN，无法上传构建产物到 CNB" >&2
               return 1
@@ -830,7 +834,7 @@ jobs:
               -o "${cli}"
             chmod +x "${cli}"
 
-            local auth=(-H "Authorization: token ${CNB_TOKEN}" -H "Accept: application/vnd.cnb.api+json")
+            local auth=(-H "Authorization: token ${CNB_TOKEN}" -H 'Accept: application/vnd.cnb.api+json')
             local release_json release_id
             release_json="$(curl -fsS "${auth[@]}" "${CNB_API}/${CNB_REPO}/-/releases/tags/${CNB_RELEASE_TAG}")"
             release_id="$(jq -r '.id // empty' <<<"${release_json}")"
@@ -879,9 +883,24 @@ jobs:
                 fi
               done
             fi
-          }
-
-          upload_cnb
+          )
+          upload_github & github_pid=$!
+          upload_r2 & r2_pid=$!
+          upload_cnb & cnb_pid=$!
+          failed=0
+          wait "$github_pid" || { echo "::error::GitHub Release 上传失败" >&2; failed=1; }
+          wait "$r2_pid" || { echo "::error::R2 上传失败" >&2; failed=1; }
+          wait "$cnb_pid" || { echo "::error::CNB 上传失败" >&2; failed=1; }
+          exit "$failed"
+      - name: Trigger MirrorChyanUploading
+        if: github.ref_type == 'tag'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: |
+          gh workflow run --repo "$GITHUB_REPOSITORY" mirrorchyan_release.yml -f tag="$RELEASE_TAG"
+          gh workflow run --repo "$GITHUB_REPOSITORY" mirrorchyan_release_note.yml -f tag="$RELEASE_TAG"
       # stable.json 以静态资源整体发布到 Worker（cf-worker/ 中没有 main 脚本），
       # 命中资源的请求不执行 Worker，不消耗 Workers 请求配额。
       - name: Publish stable.json to Cloudflare Worker

@@ -433,7 +433,11 @@ impl Launcher {
                     None
                 } else {
                     // 检查期间用户可能刚打开跳过开关：此时即使检查失败也放行启动。
-                    match updater::check_update(&cancel, settings.update_channel) {
+                    match updater::check_update(
+                        &cancel,
+                        settings.update_channel,
+                        settings.mirror_chyan_cdk.as_deref(),
+                    ) {
                         Ok(update) => update,
                         Err(error) if store.get().skip_update => {
                             warn!("Update check failed while updates are skipped: {error:#}");
@@ -1183,9 +1187,11 @@ pub(crate) fn run() -> Result<()> {
             launcher_cancel_and_exit, launcher_cancel, launcher_back,
             crate::save_as, crate::download_today_gui_log, crate::download_today_launcher_log, crate::retry_backend_connection,
             crate::download_log_archive, crate::prompt_log_archive_path,
+            crate::webui_file_bridge::pick_webui_files,
             crate::settings::settings_get, crate::settings::settings_set,
             crate::settings::settings_open_mirror_chyan,
             crate::settings::pick_background_file,
+            crate::network_diagnose::network_diagnose_plan, crate::network_diagnose::network_diagnose_step,
             crate::window_hide, crate::window_minimize, crate::window_toggle_maximize, crate::window_close, crate::window_exit_application,
             crate::window_start_dragging, crate::window_is_maximized, crate::window_fit_content,
             crate::tray_menu::tray_menu_action, crate::tray_menu::tray_menu_hide,

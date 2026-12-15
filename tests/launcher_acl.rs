@@ -15,6 +15,8 @@ const CONTROL: &[&str] = &[
     "launcher_back",
     "settings_set",
     "settings_open_mirror_chyan",
+    "network_diagnose_plan",
+    "network_diagnose_step",
 ];
 const READ: &[&str] = &[
     "launcher_context",
@@ -28,6 +30,7 @@ const BRIDGE: &[&str] = &[
     "download_today_launcher_log",
     "download_log_archive",
     "prompt_log_archive_path",
+    "pick_webui_files",
     "window_hide",
     "window_minimize",
     "window_toggle_maximize",

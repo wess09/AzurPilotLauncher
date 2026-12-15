@@ -101,6 +101,105 @@ export async function command<T = void>(
       platform: "windows",
     } as T;
   if (name === "launcher_snapshot") return simulated as T;
+  if (name === "network_diagnose_plan") {
+    const dnsTargets: [string, string][] = [
+      ["official_update", "launcher-api.azurpilot.com"],
+      ["cn_update", "launcher-api.cn.azurpilot.com"],
+      ["mirror_chyan", "mirrorchyan.com"],
+      ["github", "github.com"],
+      ["cnb", "cnb.cool"],
+      ["gitcode", "gitcode.com"],
+    ];
+    const connectivityTargets: [string, string][] = [
+      ["official_update", "https://launcher-api.azurpilot.com/updata/stable.json"],
+      ["cn_update", "https://launcher-api.cn.azurpilot.com/updata/stable.json"],
+      ["mirror_chyan", "https://mirrorchyan.com/"],
+      ["github", "https://github.com/"],
+      ["cnb", "https://cnb.cool/"],
+      ["gitcode", "https://gitcode.com/"],
+    ];
+    return [
+      { kind: "internet", id: "internet", target: "Baidu / Google" },
+      ...dnsTargets.map(([id, target]) => ({ kind: "dns", id, target })),
+      ...connectivityTargets.map(([id, target]) => ({ kind: "connectivity", id, target })),
+    ] as T;
+  }
+  if (name === "network_diagnose_step") {
+    const kind = String(args?.kind ?? "");
+    const id = String(args?.id ?? "");
+    const fail = new URLSearchParams(location.search).get("network") === "fail";
+    // 模拟真实检查耗时，便于在预览中观察逐步推进的界面。
+    await new Promise((resolve) => setTimeout(resolve, 320));
+    if (kind === "internet") {
+      return {
+        kind,
+        id,
+        target: "Baidu / Google",
+        ok: !fail,
+        durationMs: fail ? 9000 : 240,
+        error: fail ? "Baidu and Google are both unreachable" : null,
+        addresses: [],
+        status: null,
+        probes: [
+          {
+            id: "baidu",
+            ok: !fail,
+            durationMs: fail ? 4500 : 110,
+            status: fail ? null : 200,
+            error: fail ? "connection timed out" : null,
+          },
+          {
+            id: "google",
+            ok: false,
+            durationMs: 4500,
+            status: null,
+            error: "connection timed out",
+          },
+        ],
+        flag: null,
+      } as T;
+    }
+    if (kind === "dns") {
+      const hosts: Record<string, string> = {
+        official_update: "launcher-api.azurpilot.com",
+        cn_update: "launcher-api.cn.azurpilot.com",
+        mirror_chyan: "mirrorchyan.com",
+        github: "github.com",
+        cnb: "cnb.cool",
+        gitcode: "gitcode.com",
+      };
+      const failed = fail && id === "github";
+      return {
+        kind,
+        id,
+        target: hosts[id] ?? id,
+        ok: !failed,
+        durationMs: failed ? 3000 : 12 + id.length,
+        error: failed ? "DNS lookup timed out" : null,
+        addresses: failed ? [] : ["104.21.0.1", "172.67.0.1"],
+        status: null,
+      } as T;
+    }
+    const urls: Record<string, string> = {
+      official_update: "https://launcher-api.azurpilot.com/updata/stable.json",
+      cn_update: "https://launcher-api.cn.azurpilot.com/updata/stable.json",
+      mirror_chyan: "https://mirrorchyan.com/",
+      github: "https://github.com/",
+      cnb: "https://cnb.cool/",
+      gitcode: "https://gitcode.com/",
+    };
+    const failed = fail && id === "github";
+    return {
+      kind,
+      id,
+      target: urls[id] ?? id,
+      ok: !failed,
+      durationMs: failed ? 5000 : 96 + id.length * 9,
+      error: failed ? "error sending request: connection timed out" : null,
+      addresses: [],
+      status: failed ? null : 200,
+    } as T;
+  }
   if (name === "launcher_start")
     simulated = {
       ...simulated,

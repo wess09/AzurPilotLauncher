@@ -156,6 +156,91 @@ describe("launcher actions", () => {
     await waitFor(() => expect(bridge.command).toHaveBeenCalledWith("settings_set", { settings: { ...settings, updateSource: "mirrorchyan" } }));
     expect(screen.getByLabelText("MirrorChyan CDK")).toHaveProperty("type", "password");
   });
+  it("opens network diagnostics in its own dialog and runs each check step by step", async () => {
+    const settings = { launchOnStartup: false, autoStartService: false, keepWebviewOnTray: false, reducedMotion: false, preventSleep: false, audioEnabled: false, updateChannel: "stable", updateSource: "auto", language: null, downloadSource: "auto", pythonSource: "auto", pypiSource: "auto" };
+    const steps: { kind: string; id: string }[] = [];
+    let releaseSecond: (() => void) | undefined;
+    bridge.command.mockImplementation(async (name: string, args?: Record<string, unknown>) => {
+      if (name === "settings_get") return settings;
+      if (name === "network_diagnose_plan")
+        return [
+          { kind: "internet", id: "internet", target: "Baidu / Google" },
+          { kind: "dns", id: "github", target: "github.com" },
+          { kind: "dns", id: "cnb", target: "cnb.cool" },
+          { kind: "connectivity", id: "github", target: "https://github.com/" },
+          { kind: "connectivity", id: "cnb", target: "https://cnb.cool/" },
+        ];
+      if (name === "network_diagnose_step") {
+        const kind = String(args?.kind);
+        const id = String(args?.id);
+        steps.push({ kind, id });
+        // 第二步挂起，用来验证弹窗是一步一步执行而不是一次并发。
+        if (steps.length === 2)
+          await new Promise<void>((resolve) => {
+            releaseSecond = resolve;
+          });
+        if (kind === "internet")
+          return { kind, id, target: "Baidu / Google", ok: true, durationMs: 240, error: null, addresses: [], status: null, probes: [
+            { id: "baidu", ok: true, durationMs: 110, status: 200, error: null },
+            { id: "google", ok: false, durationMs: 130, status: null, error: "connection timed out" },
+          ], flag: null };
+        if (kind === "dns")
+          return id === "github"
+            ? { kind, id, target: "github.com", ok: true, durationMs: 12, error: null, addresses: ["20.205.243.166"], status: null }
+            : { kind, id, target: "cnb.cool", ok: false, durationMs: 5000, error: "DNS returned suspicious addresses (192.168.1.1)", addresses: ["192.168.1.1"], status: null, flag: "pollution" };
+        return id === "github"
+          ? { kind, id, target: "https://github.com/", ok: true, durationMs: 120, error: null, addresses: [], status: 200 }
+          : { kind, id, target: "https://cnb.cool/", ok: false, durationMs: 8000, error: "connection refused", addresses: [], status: null };
+      }
+    });
+    await mount();
+    fireEvent.click(screen.getByRole("button", { name: "Settings" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Start check" }));
+    // 检查在独立弹窗中展示，设置弹窗先关闭以避免两层 modal 冲突。
+    const dialog = await screen.findByRole("alertdialog", { name: "Check network" });
+    expect(await within(dialog).findByText("Checking 2 of 5…")).toBeTruthy();
+    expect(steps).toEqual([
+      { kind: "internet", id: "internet" },
+      { kind: "dns", id: "github" },
+    ]);
+    // 第一步已完成并立即显示结果，其余步骤仍在等待。
+    // Google 在部分地区不可达，单个站点失败不影响整体互联网可用性判定。
+    expect(within(dialog).getByText("Online · 1/2 sites reachable")).toBeTruthy();
+    // Google 不可达：互联网这一行标为黄色警告而非绿色正常。
+    expect(within(dialog).getByText("Warning")).toBeTruthy();
+    expect(within(dialog).getAllByText("Checking…").length).toBeGreaterThan(0);
+    expect(within(dialog).getAllByText("Waiting").length).toBeGreaterThan(0);
+    act(() => releaseSecond?.());
+    expect(await within(dialog).findByText("2 check(s) failed")).toBeTruthy();
+    // Google 单独不可达时给出明确警告，即使整体仍显示通过项。
+    expect(within(dialog).getByText("Cannot reach the international internet")).toBeTruthy();
+    expect(bridge.command).toHaveBeenCalledWith("network_diagnose_plan");
+    expect(bridge.command).toHaveBeenCalledWith("network_diagnose_step", { kind: "internet", id: "internet" });
+    expect(steps).toEqual([
+      { kind: "internet", id: "internet" },
+      { kind: "dns", id: "github" },
+      { kind: "dns", id: "cnb" },
+      { kind: "connectivity", id: "github" },
+      { kind: "connectivity", id: "cnb" },
+    ]);
+    expect(within(dialog).getByText("3 of 5 checks passed")).toBeTruthy();
+    expect(within(dialog).getByText("Internet access")).toBeTruthy();
+    expect(within(dialog).getByText("Resolved · 12 ms")).toBeTruthy();
+    expect(within(dialog).getByText("Domain resolution (DNS)")).toBeTruthy();
+    expect(within(dialog).getByText("Service connectivity")).toBeTruthy();
+    expect(within(dialog).getByText("DNS returned suspicious addresses (192.168.1.1) · 5000 ms")).toBeTruthy();
+    expect(within(dialog).getByText("Connected · HTTP 200 · 120 ms")).toBeTruthy();
+    expect(within(dialog).getByText("connection refused · 8000 ms")).toBeTruthy();
+    // 技术信息默认折叠，普通用户只看到结论与可读说明。
+    expect(within(dialog).queryByText("Host: github.com")).toBeNull();
+    fireEvent.click(within(dialog).getByRole("button", { name: "Show technical details" }));
+    expect(within(dialog).getByText("Host: github.com")).toBeTruthy();
+    expect(within(dialog).getByText("Addresses: 20.205.243.166")).toBeTruthy();
+    expect(within(dialog).getByText("Baidu · HTTP 200 · 110 ms")).toBeTruthy();
+    expect(within(dialog).getByText("URL: https://github.com/")).toBeTruthy();
+    expect(within(dialog).getByText("HTTP status: 200")).toBeTruthy();
+    expect(within(dialog).getByText("Error: connection refused")).toBeTruthy();
+  });
   it("shows the launcher update fallback reason", async () => {
     await mount();
     const detail = "The MirrorChyan CDK is invalid. Trying another download source.";

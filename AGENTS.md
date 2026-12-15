@@ -33,7 +33,7 @@ cargo check            # 仅检查编译
 
 - `frontend/`：React 首页、进度、错误页、确认弹窗；构建时读取四份语言 YAML。
 - `src/launcher.rs`：唯一状态控制器、任务互斥、启动/停止/修复/退出、WS 会话和托盘。
-- `src/updater.rs`：检查更新、用户显式更新、mTLS/摘要校验、平台替换与参数恢复。
+- `src/updater.rs`：检查更新、用户显式更新、mTLS/摘要校验、平台替换与参数恢复；所有更新源的正式版版本检查统一以 Mirror 酱 `/latest` 的 `version_name` 为准，失败/CDK 错误回退 `stable.json`。
 - `src/http_client.rs`：Rust 联网统一传输；HTTP/3 优先，回退 TCP 时使用 TLS 记录分片规避 SNI 识别，不兼容则回退普通 TLS；清单也可回退 TCP，见 `docs/network-transport.md`。禁止恢复旧清单域名回退。
 - `src/windows.rs`：窗口恢复、React 连接错误路由、保留的 WebUI 标题栏注入。
 - `src/main.rs`：模块入口、日志、信任登录、时间炸弹及通用窗口/文件命令。
@@ -47,6 +47,7 @@ cargo check            # 仅检查编译
 - `src/task_process.rs` / `cancel.rs`：安装任务进程组与可取消 HTTP，不在取消时删除环境。
 - `src/notify.rs` / `launcher_control.rs`：每次后端会话独立的单条 WS 通道、原生通知与停止标志。
 - `src/settings.rs`、`autostart.rs`、`power.rs`、`i18n.rs`、`window_util.rs`：设置/下载源、自启、阻止睡眠电源锁、多语言和子进程窗口控制。
+- `src/network_diagnose.rs`：设置页「检查网络」独立弹窗的后端命令：`network_diagnose_plan` 返回「互联网可用性（百度/Google HTTPS 探测）→ DNS 解析 → 关键 HTTPS 服务连通性」的步骤清单，`network_diagnose_step` 按步骤逐项执行，每步独立超时（DNS 3s / HTTPS 5s）并返回耗时与脱敏错误；DNS 会识别私有/保留地址并标记 `flag=pollution`，避免 DNS 污染被误判为解析正常；两个互联网站点任一可达即判定可上网（Google 在部分地区不可达属正常）。
 
 详细开发流程及 IPC 见 [启动器界面与生命周期](docs/launcher-ui.md)。
 
@@ -57,7 +58,7 @@ cargo check            # 仅检查编译
 - **日志**：用 `tracing`（info!/warn! 等），初始化后写入 `log/{date}_launcher.txt`，不要用 `println!`。
 - **CI 日志脱敏**：CI 日志不得出现任何 URL 与仓库地址。每个 job 首步 `Register log masks` 读取 `AZURPILOT_LOG_MASK_B64`（明文基准 `tools/ci/log-mask.txt`）逐行注册 `::add-mask::`；npm/apt/choco/wrangler 等易打印 URL 的输出统一经 `tools/ci/redact-urls.sh` 过滤为 `<URL>`。修改掩码清单后必须重新 `base64 -w0` 并同步两个 workflow 全部 job 的该变量。
 - **版本号**：发布需同步 `Cargo.toml`、`tauri.conf.json`、`CHANGELOG.md` 三处。
-- **CI 打包**：仅 `.github/workflows/package.yml`。tag/手动打包轻量启动器（构建时经 `AZURPILOT_BOOTSTRAP_UV` 内嵌 uv）；push main 额外产金丝雀启动器（基于 Cargo 版本将 patch 加 1，版本=`{major}.{minor}.{patch+1}-canary.{sha8}.{UTC 时间戳}`，滚动上传 GitHub `canary` Release 与 R2，stable.json 仅增写顶层 `canary` 字段；canary 发布只清理历史 `-canary.` R2 目录，CNB 仅正式版）；三平台运行组件（git/adb ZIP + deploy 引导清单）支持 main 相关变更、后端 dispatch、手动和六小时定时构建，**不运行 npm、uv 或 Python 安装**。所有线上元数据只写启动器既有 `stable.json` 的 `runtime`/`canary` 字段（schema 2）；GitHub/CNB 仅存下载包。启动器载荷字段同时写 `url`、`github_url` 与 `cloudflare_url`（Cloudflare CDN 域名映射同一 R2 路径，掩码清单已含该域）。两类清单发布共用并发锁，合并时必须保留另一部分。沿用纯静态 `cf-worker/` 和现有发布凭据，详见组件协议文档。
+- **CI 打包**：仅 `.github/workflows/package.yml`。tag/手动打包轻量启动器（构建时经 `AZURPILOT_BOOTSTRAP_UV` 内嵌 uv）；push main 额外产金丝雀启动器（基于 Cargo 版本将 patch 加 1，版本=`{major}.{minor}.{patch+1}-canary.{sha8}.{UTC 时间戳}`，滚动上传 GitHub `canary` Release 与 R2，stable.json 仅增写顶层 `canary` 字段；canary 发布只清理历史 `-canary.` R2 目录，CNB 仅正式版）；三平台运行组件（git/adb ZIP + deploy 引导清单）支持 main 相关变更、后端 dispatch、手动和六小时定时构建，**不运行 npm、uv 或 Python 安装**。所有线上元数据只写启动器既有 `stable.json` 的 `runtime`/`canary` 字段（schema 2）；GitHub/CNB 仅存下载包。启动器载荷字段同时写 `url`、`github_url` 与 `cloudflare_url`（Cloudflare CDN 域名映射同一 R2 路径，掩码清单已含该域）。两类清单发布共用并发锁，合并时必须保留另一部分；`deploy-launcher-update` 只依赖 `package`，与 `publish-runtime-components` 靠并发锁串行，避免某个平台运行组件任务波动阻塞启动器发布；GitHub/R2/CNB 上传并行执行，全部成功后才发布 `stable.json`。沿用纯静态 `cf-worker/` 和现有发布凭据，详见组件协议文档。
 - **CI 测试**：`.github/workflows/test.yml` 在推送 `main`、PR 和手动触发时运行，覆盖 Linux、macOS、Windows x64/ARM64，执行 `cargo check --locked --all-targets` 和 `cargo test --locked --all-targets`，无需发布密钥。Windows manifest 要求提权，测试通常在管理员终端运行；纯组件测试也可对当前测试命令设置 `__COMPAT_LAYER=RunAsInvoker`。
 
 - **Windows 签名**：发布包通过 `tools/ci/sign-windows.ps1` 签署启动器、Inno 安装包与卸载程序。私钥仅从 GitHub Secrets 在内存中加载，禁止打印或入库，不修改 Windows 信任存储；自签名需要显式启用且不代表公开信任，详见 `docs/windows-signing.md`。

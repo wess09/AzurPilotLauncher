@@ -78,12 +78,13 @@ locales/
 
 - `frontend/`：React + TypeScript + Vite，CSS Modules，四种语言共用 `locales/*.yml`。
 - `launcher.rs`：统一状态、互斥任务、进度事件、托盘与每次后端会话的生命周期。
-- `updater.rs`：自动检查与显式安装分离，保留下载校验、mTLS 和平台替换。
+- `updater.rs`：自动检查与显式安装分离，保留下载校验、mTLS 和平台替换；正式版版本号对所有更新源统一取自 Mirror 酱 `/latest` 的 `version_name`（无 CDK 也可检查，失败/CDK 错误/无载荷回退 `stable.json`），下载仍按所选更新源并校验版本与摘要。
 - `windows.rs`：WebUI 窗口、导航失败时本地 `#/connection-error` React 页面、标题栏注入。
 - `components.rs`：git/adb 组件的按清单下载、校验、事务提交与恢复；deploy 引导脚本与分系统模板的仓库 raw 下载。
 - `setup.rs`：内嵌 uv、Python 与 `.venv`、deploy 脚本驱动的拉取/前端构建/依赖同步；修复重下组件并重建 `.venv`，保留代码与缓存。
 - `nodejs.rs`：后端前端构建前复用达标的 Node.js/npm，否则自动下载 SHA-256 校验的 Node.js 24 便携包到 `.azurpilot/tools/nodejs/`，仅为构建子进程设置 PATH；Windows/macOS/Linux 的 x64/ARM64 均支持。设置中的 Node.js 来源支持自动/淘宝镜像/南京大学/官方，失败或摘要不匹配时依次回退，共用官方固定摘要。
 - `sources.rs` / `settings.rs`：按系统语言与真实时区自动选择 CNB/GitHub，保存可覆盖的组件、Python、PyPI 源。
+- `network_diagnose.rs`：设置页「检查网络」独立弹窗的后端命令：`network_diagnose_plan` 返回「互联网可用性（百度/Google HTTPS 探测）→ DNS → 服务连通性」的步骤清单，`network_diagnose_step` 逐项执行、每步独立超时；DNS 识别私有/保留地址并标记疑似污染，互联网站点分别展示、任一可达即判定可上网；前端逐条调用并实时展示进度与结果，独立弹窗由 App 顶层挂载（打开前先卸载设置弹窗，避免两层 modal 的无障碍冲突）。
 - `power.rs`：“阻止计算机自动睡眠”设置的三平台电源锁（Windows `SetThreadExecutionState` 专用线程 / macOS `IOPMAssertion` / Linux `systemd-inhibit` 子进程随宿主退出），只阻止空闲睡眠、不阻止息屏；`windows.rs` 同步原生窗口与 WebView 可见性，隐藏或最小化时自动暂停背景视频、释放 Video Wake Lock，恢复后按动效偏好播放；“减弱动态效果”始终暂停背景视频。
 - `task_process.rs` / `backend_process.rs`：任务进程组及 Windows Job；`cancel.rs` 让 HTTP 等待可取消。
 
@@ -98,6 +99,7 @@ locales/
 Windows 和 Linux 移除原生窗口装饰（`set_decorations(false)`），通过 `page_load_injector` 在每个页面加载完成后注入自定义标题栏 JS（红绿灯按钮 + 拖拽区域）。macOS 保留原生标题栏。注入脚本还会：
 - 覆盖 `window.saveAs` 使其通过 Tauri 的 `save_as` 命令保存文件
 - 阻止浏览器后退（`history.pushState` + `popstate` 监听）
+- Windows 上拦截 `<input type="file">` 点击：提权 WebView2 不弹系统文件选择框（WebView2 不支持管理员运行），改为调用 `pick_webui_files` 命令由宿主弹出原生对话框，读取文件后以 `DataTransfer` 回填 input 并派发 `change` 事件
 
 ### 窗口关闭行为
 
@@ -107,7 +109,7 @@ Windows 和 Linux 移除原生窗口装饰（`set_decorations(false)`），通�
 
 ### Tauri 前端命令
 
-`launcher_*`（见上文 IPC 文档）、`save_as`、`download_today_gui_log`、`download_today_launcher_log`、`retry_backend_connection`、`window_hide`、`window_minimize`、`window_toggle_maximize`、`window_close`、`window_start_dragging`、`window_is_maximized`
+`launcher_*`（见上文 IPC 文档）、`save_as`、`pick_webui_files`、`download_today_gui_log`、`download_today_launcher_log`、`retry_backend_connection`、`window_hide`、`window_minimize`、`window_toggle_maximize`、`window_close`、`window_start_dragging`、`window_is_maximized`
 
 ### 端口占用清理
 

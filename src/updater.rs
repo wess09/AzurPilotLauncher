@@ -301,6 +301,7 @@ fn launcher_update_download_request(
         request = request.header(RANGE, range);
     }
     let response = crate::cancel::request(request, cancel).map_err(|error| {
+        let error = redact_reqwest_error_url(error);
         if error.downcast_ref::<reqwest::Error>().is_some_and(|error| {
             error.is_timeout() || error.is_connect() || error.is_request() || error.is_body()
         }) {
@@ -482,6 +483,7 @@ fn launcher_version_is_mini(version: &str) -> bool {
 pub(crate) fn check_update(
     cancel: &Arc<AtomicBool>,
     channel: UpdateChannel,
+    mirror_chyan_cdk: Option<&str>,
 ) -> Result<Option<AvailableUpdate>> {
     crate::launcher::ensure_not_cancelled(cancel)?;
     // 自更新重启后的新一轮启动带有跳过标记：取下标记并直接放行。
@@ -504,7 +506,45 @@ pub(crate) fn check_update(
             )));
         }
     };
-    let manifest = match fetch_launcher_update_manifest(&manifest_client, cancel) {
+    let manifest_result = fetch_launcher_update_manifest(&manifest_client, cancel);
+    crate::launcher::ensure_not_cancelled(cancel)?;
+    if let Ok(manifest) = &manifest_result {
+        if let Some(runtime) = manifest.runtime.clone() {
+            if let Err(error) =
+                crate::components::remember_manifest(&crate::setup::azurpilot_repo_dir(), runtime)
+            {
+                tracing::warn!("Unable to cache runtime file manifest: {error:#}");
+            }
+        }
+    }
+    // 正式版的版本号一律以 Mirror 酱 `/latest` 的 `version_name` 为准，与
+    // 「更新下载源」选择无关：版本检查只读 version_name，不依赖 CDK；
+    // 请求失败、CDK 错误、平台无包或未返回载荷时回退官方清单，不阻塞启动，
+    // 下载仍按用户选择的更新源执行。
+    let mirror_platform = mirror_chyan_platform(platform_key);
+    let use_mirror_check = channel == UpdateChannel::Stable
+        && LAUNCHER_UPDATE_URL_CUSTOM != "1"
+        && mirror_platform.is_some();
+    if use_mirror_check {
+        if let Some(platform) = mirror_platform {
+            match fetch_mirror_chyan_latest(platform, mirror_chyan_cdk, cancel) {
+                Ok(mirror) => {
+                    return select_update_with_mirror(
+                        manifest_result.as_ref().ok(),
+                        &mirror,
+                        current_version,
+                        channel,
+                        platform_key,
+                    );
+                }
+                Err(error) => {
+                    crate::launcher::ensure_not_cancelled(cancel)?;
+                    tracing::warn!("MirrorChyan launcher version check failed: {error:#}");
+                }
+            }
+        }
+    }
+    let manifest = match manifest_result {
         Ok(manifest) => manifest,
         Err(err) => {
             return Err(anyhow!(t!(
@@ -513,15 +553,121 @@ pub(crate) fn check_update(
             )));
         }
     };
-    crate::launcher::ensure_not_cancelled(cancel)?;
-    if let Some(runtime) = manifest.runtime.clone() {
-        if let Err(error) =
-            crate::components::remember_manifest(&crate::setup::azurpilot_repo_dir(), runtime)
-        {
-            tracing::warn!("Unable to cache runtime file manifest: {error:#}");
+    select_launcher_update(&manifest, current_version, channel, platform_key)
+}
+
+/// 合并 Mirror 酱版本检查结果与官方清单：
+/// - 清单版本不低于 Mirror 酱版本时沿用清单（保持载荷镜像地址与更新说明）；
+/// - Mirror 酱版本更新时使用其 version_name 与返回的下载地址/摘要；
+/// - Mirror 酱报告有新版本但未返回可用载荷（如未填 CDK）时回退到清单。
+fn select_update_with_mirror(
+    manifest: Option<&LauncherUpdateManifest>,
+    mirror: &MirrorChyanPayload,
+    current_version: &str,
+    channel: UpdateChannel,
+    platform_key: &str,
+) -> Result<Option<AvailableUpdate>> {
+    let mirror_version = mirror
+        .version_name
+        .strip_prefix('v')
+        .unwrap_or(&mirror.version_name);
+    if let Some(manifest) = manifest {
+        let manifest_version = manifest
+            .version
+            .strip_prefix('v')
+            .unwrap_or(&manifest.version);
+        let manifest_wins = manifest_version == mirror_version
+            || launcher_version_is_newer(mirror_version, manifest_version, UpdateChannel::Stable)
+                == Some(true);
+        if manifest_wins {
+            return select_launcher_update(manifest, current_version, channel, platform_key);
         }
     }
-    select_launcher_update(&manifest, current_version, channel, platform_key)
+    let Some(newer) =
+        launcher_version_is_newer(current_version, mirror_version, UpdateChannel::Stable)
+    else {
+        return Err(anyhow!(t!(
+            "launcher_update.invalid_manifest_version",
+            version = mirror_version.to_string()
+        )));
+    };
+    if !newer {
+        tracing::info!(
+            "Launcher is up to date according to MirrorChyan: current={}, latest={}",
+            current_version,
+            mirror_version
+        );
+        if launcher_version_is_mini(current_version) {
+            return Err(anyhow!(t!(
+                "launcher_update.mini_update_missing",
+                current = current_version,
+                latest = mirror_version.to_string()
+            )));
+        }
+        return Ok(None);
+    }
+    match mirror_chyan_update_payload(mirror, platform_key) {
+        Ok(payload) => Ok(Some(AvailableUpdate {
+            version: mirror_version.to_string(),
+            notes: mirror_chyan_release_note(mirror),
+            payload,
+            channel: UpdateChannel::Stable,
+            mirror_chyan_payload: true,
+        })),
+        Err(error) => {
+            if let Some(manifest) = manifest {
+                tracing::warn!(
+                    "MirrorChyan reports newer launcher version {} but payload is unusable ({error:#}); falling back to manifest",
+                    mirror_version
+                );
+                select_launcher_update(manifest, current_version, channel, platform_key)
+            } else {
+                Err(error)
+            }
+        }
+    }
+}
+
+fn mirror_chyan_update_payload(
+    mirror: &MirrorChyanPayload,
+    platform_key: &str,
+) -> Result<LauncherUpdatePlatform> {
+    if mirror_chyan_platform(platform_key).is_none() {
+        bail!("MirrorChyan has no platform mapping for {platform_key}");
+    }
+    if mirror
+        .update_type
+        .as_deref()
+        .is_some_and(|kind| kind != "full")
+    {
+        bail!("MirrorChyan returned a non-full launcher update payload");
+    }
+    let url = mirror
+        .url
+        .as_deref()
+        .context("MirrorChyan returned no download URL; a valid CDK is required")?;
+    let sha256 = mirror
+        .sha256
+        .as_deref()
+        .context("MirrorChyan returned no payload checksum")?;
+    validate_launcher_update_payload(url, sha256)?;
+    Ok(LauncherUpdatePlatform {
+        url: url.to_string(),
+        github_url: None,
+        cloudflare_url: None,
+        cnb_url: None,
+        gitcode_url: None,
+        sha256: sha256.to_string(),
+    })
+}
+
+fn mirror_chyan_release_note(mirror: &MirrorChyanPayload) -> Option<String> {
+    mirror
+        .release_note
+        .as_deref()
+        .map(str::trim)
+        .filter(|note| !note.is_empty() && !note.eq_ignore_ascii_case("null"))
+        .map(str::to_string)
 }
 
 /// 按所选通道选择版本、更新说明与同一组平台载荷；与网络和本机版本解耦以验证切换行为。
@@ -607,6 +753,7 @@ fn select_launcher_update(
         notes: latest_notes,
         payload: platform.clone(),
         channel,
+        mirror_chyan_payload: false,
     }))
 }
 
@@ -618,6 +765,9 @@ pub(crate) struct AvailableUpdate {
     /// 清单中该平台的首选下载地址与镜像地址，下载时按顺序尝试。
     payload: LauncherUpdatePlatform,
     channel: UpdateChannel,
+    /// 载荷来自 Mirror 酱 `/latest`（仅有其 CDN 地址与摘要），
+    /// 下载必须使用单连接且不能按清单源并发分片。
+    mirror_chyan_payload: bool,
 }
 
 #[cfg(test)]
@@ -909,6 +1059,8 @@ struct MirrorChyanResponse {
 #[derive(Deserialize)]
 struct MirrorChyanPayload {
     version_name: String,
+    #[serde(default)]
+    release_note: Option<String>,
     url: Option<String>,
     sha256: Option<String>,
     filesize: Option<u64>,
@@ -945,12 +1097,53 @@ fn mirror_chyan_request_url((os, arch): (&str, &str), cdk: Option<&str>) -> Url 
         ("arch", arch),
         ("channel", "stable"),
         ("user_agent", "AzurPilotLauncher"),
+        ("cdk", cdk.unwrap_or("")),
     ]);
-    if let Some(cdk) = cdk {
-        query.append_pair("cdk", cdk);
-    }
     drop(query);
     url
+}
+
+/// 调用 Mirror 酱 `/latest` 获取最新正式版信息；未填 CDK 时传 `cdk=`。
+fn fetch_mirror_chyan_latest(
+    platform: (&str, &str),
+    cdk: Option<&str>,
+    cancel: &Arc<AtomicBool>,
+) -> Result<MirrorChyanPayload> {
+    let cdk = cdk.map(str::trim).filter(|cdk| !cdk.is_empty());
+    let api = mirror_chyan_request_url(platform, cdk);
+    // 带 CDK 的 API 请求不跟随重定向。
+    let api_client = Client::builder()
+        .no_proxy()
+        .timeout(Duration::from_secs(5))
+        .redirect_limit(0)
+        .build()?;
+    tracing::debug!(
+        os = platform.0,
+        arch = platform.1,
+        "Checking the latest launcher version on MirrorChyan"
+    );
+    let response = crate::cancel::request(api_client.get(api), cancel)
+        .map_err(redact_reqwest_error_url)?;
+    let status = response.status();
+    let reply: MirrorChyanResponse = read_mirror_chyan_json(response, 1024 * 1024, cancel)?;
+    if reply.code != 0 {
+        return Err(MirrorChyanApiError(reply.code).into());
+    }
+    if !status.is_success() {
+        bail!("MirrorChyan API returned HTTP {status}");
+    }
+    let data = reply
+        .data
+        .context("MirrorChyan response has no update data")?;
+    serde_json::from_value(data).map_err(|_| anyhow!("MirrorChyan returned invalid update data"))
+}
+
+/// 去掉 reqwest 错误中的完整请求 URL，避免带 CDK 或带时效令牌的地址进入日志。
+fn redact_reqwest_error_url(error: anyhow::Error) -> anyhow::Error {
+    match error.downcast::<reqwest::Error>() {
+        Ok(error) => anyhow::Error::new(error.without_url()),
+        Err(error) => error,
+    }
 }
 
 fn read_mirror_chyan_json<T: serde::de::DeserializeOwned>(
@@ -1031,14 +1224,7 @@ fn download_mirror_chyan_update(
         return Err(MirrorChyanApiError(8001).into());
     };
     let cdk = cdk.map(str::trim).filter(|cdk| !cdk.is_empty());
-    let api = mirror_chyan_request_url(platform, cdk);
     let client = launcher_update_http_client(None, false)?;
-    // 带 CDK 的 API 请求不跟随重定向，下载链接则可正常重定向。
-    let api_client = Client::builder()
-        .no_proxy()
-        .timeout(Duration::from_secs(5))
-        .redirect_limit(0)
-        .build()?;
     tracing::debug!(
         os = platform.0,
         arch = platform.1,
@@ -1051,26 +1237,13 @@ fn download_mirror_chyan_update(
     ));
     let mut refreshed = false;
     loop {
-        let response = crate::cancel::request(api_client.get(api.clone()), cancel)?;
-        let status = response.status();
-        let reply: MirrorChyanResponse = read_mirror_chyan_json(response, 1024 * 1024, cancel)?;
-        if reply.code != 0 {
-            return Err(MirrorChyanApiError(reply.code).into());
-        }
-        if !status.is_success() {
-            bail!("MirrorChyan API returned HTTP {status}");
-        }
-        let payload: MirrorChyanPayload = serde_json::from_value(
-            reply
-                .data
-                .context("MirrorChyan response has no update data")?,
-        )
-        .map_err(|_| anyhow!("MirrorChyan returned invalid update data"))?;
+        let payload = fetch_mirror_chyan_latest(platform, cdk, cancel)?;
         let Some(url) = payload.url_for(update)? else {
             return Ok(false);
         };
 
-        let response = crate::cancel::request(client.get(url), cancel)?;
+        let response = crate::cancel::request(client.get(url), cancel)
+            .map_err(redact_reqwest_error_url)?;
         let status = response.status();
         if status == StatusCode::OK {
             download_and_verify_launcher_update(
@@ -1124,9 +1297,11 @@ pub(crate) fn install_update(
     let update_path = launcher_update_temp_path(&current_exe);
     let mut mirror_downloaded = false;
     let mut fallback_detail = None;
-    if settings.update_source == UpdateSource::MirrorChyan
-        && update.channel == UpdateChannel::Stable
-        && LAUNCHER_UPDATE_URL_CUSTOM != "1"
+    if should_use_mirror_chyan_download(
+        settings.update_source,
+        update.channel,
+        update.mirror_chyan_payload,
+    ) && LAUNCHER_UPDATE_URL_CUSTOM != "1"
     {
         let cdk = settings.mirror_chyan_cdk.as_deref();
         match download_mirror_chyan_update(update, &update_path, cdk, &cancel, &mut status_updater)
@@ -1151,9 +1326,11 @@ pub(crate) fn install_update(
                 LAUNCHER_UPDATE_DOWNLOAD_PROGRESS_START,
             ));
         }
-        download_from_sources(&update.payload, &cancel, settings.update_source, |url| {
-            download_launcher_update(
-                url,
+        if update.mirror_chyan_payload {
+            // Mirror 酱载荷只有 CDN 地址与摘要：下载必须保持单连接，
+            // 避免多线程分片重复消耗 CDK 下载额度。
+            download_launcher_update_single_connection(
+                &update.payload.url,
                 &update_path,
                 &update.payload.sha256,
                 cancel.clone(),
@@ -1163,8 +1340,23 @@ pub(crate) fn install_update(
                     }
                     status_updater(progress);
                 },
-            )
-        })?;
+            )?;
+        } else {
+            download_from_sources(&update.payload, &cancel, settings.update_source, |url| {
+                download_launcher_update(
+                    url,
+                    &update_path,
+                    &update.payload.sha256,
+                    cancel.clone(),
+                    |mut progress| {
+                        if let Some(detail) = &fallback {
+                            progress.detail = format!("{detail}\n{}", progress.detail);
+                        }
+                        status_updater(progress);
+                    },
+                )
+            })?;
+        }
     }
     crate::launcher::ensure_not_cancelled(&cancel)?;
     make_executable(&update_path)?;
@@ -1175,6 +1367,49 @@ pub(crate) fn install_update(
         100,
     ));
     replace_launcher_and_restart(&current_exe, &update_path)
+}
+
+/// 是否尝试从 Mirror 酱获取正式版下载链接：
+/// - 更新源选 Mirror 酱时沿用原行为；
+/// - 版本号由 Mirror 酱判定比清单更新时，载荷只有 Mirror 酱地址，
+///   与更新源选择无关都必须走 Mirror 酱单连接下载。
+fn should_use_mirror_chyan_download(
+    update_source: UpdateSource,
+    channel: UpdateChannel,
+    mirror_chyan_payload: bool,
+) -> bool {
+    channel == UpdateChannel::Stable
+        && (update_source == UpdateSource::MirrorChyan || mirror_chyan_payload)
+}
+
+/// 单连接下载单个 HTTPS 载荷（用于 Mirror 酱返回的 CDN 地址）。
+fn download_launcher_update_single_connection(
+    url: &str,
+    update_path: &Path,
+    expected_sha256: &str,
+    cancel: Arc<AtomicBool>,
+    mut status_updater: impl FnMut(SplashUpdate),
+) -> Result<()> {
+    validate_launcher_update_payload(url, expected_sha256)?;
+    let with_mtls = Url::parse(url)?.host_str() != Some("github.com");
+    let client = launcher_update_http_client(None, with_mtls)?;
+    tracing::info!("Downloading launcher update over a single connection");
+    download_and_verify_launcher_update(
+        update_path,
+        expected_sha256,
+        &cancel,
+        &mut status_updater,
+        |part_path, status_updater| {
+            download_launcher_update_sequential(
+                &client,
+                url,
+                part_path,
+                None,
+                status_updater,
+                &cancel,
+            )
+        },
+    )
 }
 
 /// 按下载源顺序尝试各载荷地址，全部失败时汇总报错。
@@ -2470,12 +2705,196 @@ mod tests {
             assert_eq!(pairs["channel"], "stable");
             assert_eq!(pairs["current_version"], "");
             assert_eq!(pairs["cdk"], "test+cdk&x=%");
-            assert!(!mirror_chyan_request_url(target, None)
-                .query_pairs()
-                .any(|(key, _)| key == "cdk"));
+            assert_eq!(mirror_chyan_request_url(target, None).query_pairs()
+                .find(|(key, _)| key == "cdk")
+                .map(|(_, value)| value.into_owned()),
+                Some(String::new()));
         }
         assert!(mirror_chyan_platform("linux-aarch64").is_none());
         assert!(mirror_chyan_platform("darwin-x86_64").is_none());
+    }
+
+    fn test_manifest(version: &str) -> LauncherUpdateManifest {
+        serde_json::from_value(serde_json::json!({
+            "version": version,
+            "notes": "manifest notes",
+            "platforms": {
+                "windows-x86_64": {
+                    "url": "https://updates.example/launcher.exe",
+                    "sha256": "a".repeat(64)
+                }
+            }
+        }))
+        .unwrap()
+    }
+
+    fn test_mirror_payload(
+        version: &str,
+        release_note: Option<&str>,
+        url: Option<&str>,
+        sha256: Option<&str>,
+        update_type: Option<&str>,
+    ) -> MirrorChyanPayload {
+        let mut value = serde_json::json!({ "version_name": version });
+        if let Some(note) = release_note {
+            value["release_note"] = serde_json::Value::String(note.into());
+        }
+        if let Some(url) = url {
+            value["url"] = serde_json::Value::String(url.into());
+        }
+        if let Some(sha256) = sha256 {
+            value["sha256"] = serde_json::Value::String(sha256.into());
+        }
+        if let Some(kind) = update_type {
+            value["update_type"] = serde_json::Value::String(kind.into());
+        }
+        serde_json::from_value(value).unwrap()
+    }
+
+    #[test]
+    fn mirror_chyan_version_check_uses_latest_version_name() {
+        let manifest = test_manifest("3.1.4");
+        let mirror = test_mirror_payload(
+            "v3.1.5",
+            Some("修复若干问题"),
+            Some("https://cdn.example.com/launcher.exe?token=example"),
+            Some(&"B".repeat(64)),
+            Some("full"),
+        );
+        let update = select_update_with_mirror(
+            Some(&manifest),
+            &mirror,
+            "3.1.4",
+            UpdateChannel::Stable,
+            "windows-x86_64",
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(update.version, "3.1.5");
+        assert_eq!(update.notes.as_deref(), Some("修复若干问题"));
+        assert_eq!(
+            update.payload.url,
+            "https://cdn.example.com/launcher.exe?token=example"
+        );
+        assert_eq!(update.payload.sha256, "B".repeat(64));
+        assert!(update.payload.github_url.is_none());
+        assert!(update.mirror_chyan_payload);
+    }
+
+    #[test]
+    fn mirror_chyan_version_check_applies_to_every_download_source() {
+        // 版本号检查与「更新下载源」无关：任何下载源都以 Mirror 酱返回的新版本为准。
+        let manifest = test_manifest("3.1.4");
+        let mirror = test_mirror_payload(
+            "v3.1.5",
+            Some("修复若干问题"),
+            Some("https://cdn.example.com/launcher.exe?token=example"),
+            Some(&"B".repeat(64)),
+            Some("full"),
+        );
+        let update = select_update_with_mirror(
+            Some(&manifest),
+            &mirror,
+            "3.1.4",
+            UpdateChannel::Stable,
+            "windows-x86_64",
+        )
+        .unwrap()
+        .unwrap();
+        for source in [
+            UpdateSource::Auto,
+            UpdateSource::Official,
+            UpdateSource::Github,
+            UpdateSource::Cloudflare,
+            UpdateSource::Cnb,
+            UpdateSource::Gitcode,
+            UpdateSource::MirrorChyan,
+        ] {
+            assert!(
+                should_use_mirror_chyan_download(source, UpdateChannel::Stable, true),
+                "{source:?} should download the MirrorChyan payload over a single connection"
+            );
+        }
+        assert!(!should_use_mirror_chyan_download(
+            UpdateSource::Github,
+            UpdateChannel::Stable,
+            false
+        ));
+        assert!(should_use_mirror_chyan_download(
+            UpdateSource::MirrorChyan,
+            UpdateChannel::Stable,
+            false
+        ));
+        assert!(!should_use_mirror_chyan_download(
+            UpdateSource::MirrorChyan,
+            UpdateChannel::Canary,
+            true
+        ));
+        assert_eq!(update.version, "3.1.5");
+    }
+
+    #[test]
+    fn mirror_chyan_version_check_falls_back_to_manifest_when_not_newer_or_no_payload() {
+        // 清单与 Mirror 酱版本一致：沿用清单的载荷镜像与更新说明。
+        let manifest = test_manifest("3.1.5");
+        let same = test_mirror_payload("3.1.5", Some("null"), None, None, None);
+        let update = select_update_with_mirror(
+            Some(&manifest),
+            &same,
+            "3.1.4",
+            UpdateChannel::Stable,
+            "windows-x86_64",
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(update.version, "3.1.5");
+        assert_eq!(update.payload.url, "https://updates.example/launcher.exe");
+        assert_eq!(update.notes.as_deref(), Some("manifest notes"));
+
+        // Mirror 酱更新但未返回下载地址（如未填 CDK）：回退清单结果。
+        let stale = test_manifest("3.1.4");
+        let newer_without_url = test_mirror_payload("3.1.6", Some("新版本"), None, None, None);
+        let fallback = select_update_with_mirror(
+            Some(&stale),
+            &newer_without_url,
+            "3.1.4",
+            UpdateChannel::Stable,
+            "windows-x86_64",
+        )
+        .unwrap();
+        assert!(fallback.is_none());
+
+        // Mirror 酱版本不高于本地：视为已是最新。
+        let current = test_mirror_payload("3.1.5", None, None, None, None);
+        assert!(select_update_with_mirror(
+            Some(&test_manifest("3.1.4")),
+            &current,
+            "3.1.5",
+            UpdateChannel::Stable,
+            "windows-x86_64",
+        )
+        .unwrap()
+        .is_none());
+    }
+
+    #[test]
+    fn mirror_chyan_version_check_rejects_incremental_payload() {
+        let mirror = test_mirror_payload(
+            "3.1.5",
+            None,
+            Some("https://cdn.example.com/launcher.exe"),
+            Some(&"b".repeat(64)),
+            Some("incremental"),
+        );
+        let error = select_update_with_mirror(
+            None,
+            &mirror,
+            "3.1.4",
+            UpdateChannel::Stable,
+            "windows-x86_64",
+        )
+        .unwrap_err();
+        assert!(format!("{error:#}").contains("non-full"));
     }
 
     #[test]
@@ -2489,6 +2908,7 @@ mod tests {
             }))
             .unwrap(),
             channel: UpdateChannel::Stable,
+            mirror_chyan_payload: false,
         };
         let mut payload: MirrorChyanPayload = serde_json::from_value(serde_json::json!({
             "version_name": "v3.2.0",

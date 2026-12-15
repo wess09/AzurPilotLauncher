@@ -41,6 +41,7 @@
   --text-3: #9e9e9e;
   --accent: #4cc2ff;
   --critical: #ff99a4;
+  --warning: #ffd23f;
   --success: #6ccb5f;
   --card: rgba(255, 255, 255, 0.05);
   --card-stroke: rgba(255, 255, 255, 0.07);
@@ -66,6 +67,7 @@
     --text-3: #616161;
     --accent: #005fb8;
     --critical: #c42b1c;
+    --warning: #b8860b;
     --success: #0f7b0f;
     --card: rgba(252, 252, 252, 0.72);
     --card-stroke: rgba(0, 0, 0, 0.09);
@@ -779,6 +781,301 @@ body {
 }
 .settingCardControl :global(.fui-Dropdown) {
   width: 160px;
+}
+/* 设置页「检查网络」独立弹窗：逐步展示 DNS 与连通性检查进度、结论与建议。 */
+.networkDialog {
+  max-width: min(600px, calc(100vw - 32px));
+}
+.networkDialogTitle {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.networkDialogTitleIcon {
+  display: inline-flex;
+  color: var(--accent);
+}
+.networkDialogHint {
+  margin: 0 0 12px;
+  font-size: 12px;
+  line-height: 1.6;
+  color: var(--text-3);
+}
+.networkNote {
+  margin: -6px 0 12px;
+  padding: 6px 8px;
+  border-radius: 6px;
+  background: var(--control-active);
+  font-size: 11px;
+  line-height: 1.55;
+  color: var(--text-3);
+}
+.networkDialogContent {
+  user-select: text;
+  -webkit-user-select: text;
+}
+.networkErrorBox {
+  margin: 0;
+  padding: 8px 10px;
+  border: 1px solid var(--critical);
+  border-radius: 6px;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--critical);
+  word-break: break-word;
+}
+.networkProgress {
+  display: grid;
+  gap: 8px;
+}
+.networkProgressRow {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--text-2);
+}
+.networkProgressTrack {
+  height: 4px;
+  border-radius: 999px;
+  background: var(--control-active);
+  overflow: hidden;
+}
+.networkProgressBar {
+  height: 100%;
+  border-radius: inherit;
+  background: var(--accent);
+  transition: width 0.25s ease;
+}
+.networkResult {
+  display: grid;
+  gap: 10px;
+}
+.networkSummary {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 10px 12px;
+  border: 1px solid var(--divider);
+  border-radius: 6px;
+  background: var(--control-hover);
+}
+.networkSummaryIcon {
+  flex: none;
+  display: inline-flex;
+  margin-top: 1px;
+}
+.networkSummaryIcon svg {
+  width: 20px;
+  height: 20px;
+}
+.networkSummary[data-status="ok"] .networkSummaryIcon {
+  color: var(--success);
+}
+.networkSummary[data-status="partial"] .networkSummaryIcon {
+  color: var(--accent);
+}
+.networkSummary[data-status="failed"] .networkSummaryIcon {
+  color: var(--critical);
+}
+.networkSummaryBody {
+  min-width: 0;
+}
+.networkSummaryTitle {
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.4;
+  color: var(--text-1);
+}
+.networkSummaryDesc {
+  margin-top: 2px;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--text-2);
+}
+.networkAdvice {
+  padding: 8px 10px;
+  border-radius: 6px;
+  background: var(--control-active);
+  font-size: 12px;
+  line-height: 1.55;
+  color: var(--text-2);
+}
+.networkIntlWarning {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 9px 10px;
+  border: 1px solid var(--warning);
+  border-radius: 6px;
+  background: var(--control-hover);
+}
+.networkIntlWarningIcon {
+  flex: none;
+  display: inline-flex;
+  margin-top: 1px;
+  color: var(--warning);
+}
+.networkIntlWarningIcon svg {
+  width: 16px;
+  height: 16px;
+}
+.networkIntlWarningTitle {
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.4;
+  color: var(--warning);
+}
+.networkIntlWarningDesc {
+  margin-top: 2px;
+  font-size: 11px;
+  line-height: 1.5;
+  color: var(--text-2);
+}
+.networkSections {
+  display: grid;
+  gap: 14px;
+  margin-top: 14px;
+  max-height: min(40vh, 340px);
+  overflow-y: auto;
+  padding-right: 2px;
+}
+.networkSection {
+  display: grid;
+  gap: 6px;
+}
+.networkSectionHead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 11px;
+  line-height: 1.4;
+  color: var(--text-3);
+}
+.networkSectionCount {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--text-3);
+}
+.networkList {
+  display: grid;
+  gap: 2px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.networkItem {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 7px 8px;
+  border-radius: 6px;
+  background: var(--control-active);
+}
+.networkItem[data-state="running"] {
+  background: var(--control-hover);
+}
+.networkItemIcon {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 18px;
+  color: var(--text-3);
+}
+.networkItemIcon svg {
+  width: 16px;
+  height: 16px;
+}
+.networkItemIcon[data-state="ok"] {
+  color: var(--success);
+}
+.networkItemIcon[data-state="warning"] {
+  color: var(--warning);
+}
+.networkItemIcon[data-state="fail"] {
+  color: var(--critical);
+}
+.networkItemIcon[data-state="running"] {
+  color: var(--accent);
+}
+.networkItemBody {
+  flex: 1;
+  min-width: 0;
+}
+.networkItemMain {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.networkItemLabel {
+  font-size: 12px;
+  line-height: 1.4;
+  color: var(--text-1);
+}
+.networkItem[data-state="pending"] .networkItemLabel {
+  color: var(--text-3);
+}
+.networkItemStatus {
+  flex: none;
+  padding: 0 7px;
+  border: 1px solid var(--divider);
+  border-radius: 999px;
+  background: var(--card);
+  font-size: 11px;
+  line-height: 18px;
+  color: var(--text-3);
+}
+.networkItemStatus[data-state="ok"] {
+  color: var(--success);
+}
+.networkItemStatus[data-state="warning"] {
+  color: var(--warning);
+}
+.networkItemStatus[data-state="fail"] {
+  color: var(--critical);
+}
+.networkItemStatus[data-state="running"] {
+  color: var(--accent);
+}
+.networkItemDesc {
+  margin-top: 2px;
+  font-size: 11px;
+  line-height: 1.45;
+  color: var(--text-2);
+}
+.networkItemDesc[data-state="fail"] {
+  color: var(--critical);
+}
+.networkItemTech {
+  display: grid;
+  gap: 2px;
+  margin-top: 6px;
+  padding-top: 6px;
+  border-top: 1px dashed var(--divider);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  line-height: 1.45;
+  color: var(--text-3);
+  word-break: break-all;
+}
+.networkTechError {
+  color: var(--critical);
+}
+.networkFooter {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 12px;
+}
+.networkFooterCount {
+  font-size: 11px;
+  color: var(--text-3);
 }
 /* 设置右侧操作区：主按钮统一宽度，三行右边缘与左边缘对齐。 */
 .settingActions {

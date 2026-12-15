@@ -9,6 +9,7 @@ commands.allow = [
   "launcher_check_update", "launcher_install_update", "launcher_open_webui",
   "launcher_cancel_and_exit", "launcher_cancel", "launcher_back", "settings_set",
   "settings_open_mirror_chyan", "pick_background_file",
+  "network_diagnose_plan", "network_diagnose_step",
 ]
 
 [[permission]]
@@ -26,8 +27,8 @@ identifier = "allow-window-bridge"
 description = "Keep the window and file commands used by React pages and the backend title bar."
 commands.allow = [
   "save_as", "download_today_gui_log", "download_today_launcher_log",
-  "download_log_archive", "prompt_log_archive_path", "window_hide",
-  "window_minimize", "window_toggle_maximize", "window_close",
+  "download_log_archive", "prompt_log_archive_path", "pick_webui_files",
+  "window_hide", "window_minimize", "window_toggle_maximize", "window_close",
   "window_exit_application", "window_start_dragging", "window_is_maximized",
 ]
 

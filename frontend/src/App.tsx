@@ -32,6 +32,7 @@ const TIP_INTERVAL_MS = 2000;
 import { Confirm } from "./Confirm";
 import { ErrorDialog } from "./ErrorDialog";
 import { SettingsDialog } from "./SettingsDialog";
+import { NetworkDiagnosticsDialog } from "./NetworkDiagnostics";
 import background from "../../bg/bg.mp4";
 import backgroundPoster from "../../bg/loading.webp";
 import styles from "./launcher.module.css";
@@ -61,6 +62,7 @@ export function App({ defaultAccentColor = "#4cc2ff" }: { defaultAccentColor?: s
   const [tipIndex, setTipIndex] = useState(0);
   const [errorDialogOpen, setErrorDialogOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [networkCheckOpen, setNetworkCheckOpen] = useState(false);
   const video = useRef<HTMLVideoElement>(null);
   const [localeOverride, setLocaleOverride] = useState<string | null>(null);
   const [reducedMotion, setReducedMotion] = useState(false);
@@ -654,6 +656,7 @@ export function App({ defaultAccentColor = "#4cc2ff" }: { defaultAccentColor?: s
       )}
       {settingsOpen && (
         <SettingsDialog
+          t={t}
           title={t("settings")}
           interfaceGroupLabel={t("settings_group_interface")}
           updateGroupLabel={t("settings_group_update")}
@@ -718,8 +721,15 @@ export function App({ defaultAccentColor = "#4cc2ff" }: { defaultAccentColor?: s
               revision: Math.max(Date.now(), revision + 1),
             }));
           }}
+          onCheckNetwork={() => {
+            setSettingsOpen(false);
+            setNetworkCheckOpen(true);
+          }}
           onClose={() => setSettingsOpen(false)}
         />
+      )}
+      {networkCheckOpen && (
+        <NetworkDiagnosticsDialog t={t} onClose={() => setNetworkCheckOpen(false)} />
       )}
     </div>
   );
