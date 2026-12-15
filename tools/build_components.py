@@ -240,7 +240,7 @@ def merge(directory, output):
             for component in components:
                 verify_artifact(directory, component)
             merged['platforms'][platform] = components
-    required_platforms = {'linux-x86_64', 'windows-x86_64', 'macos-aarch64'}
+    required_platforms = {'linux-x86_64', 'windows-x86_64'}
     if merged is None or set(merged['platforms']) != required_platforms:
         raise RuntimeError('Incomplete platform matrix; refusing to publish')
     output.write_text(json.dumps(merged, indent=2), encoding='utf-8')

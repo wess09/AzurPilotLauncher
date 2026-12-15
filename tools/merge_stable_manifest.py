@@ -27,7 +27,13 @@ def merge(current, *, launcher=None, runtime=None, canary=None):
     if runtime is not None:
         if runtime.get('schema') != 2 or not runtime.get('platforms'):
             raise ValueError('Runtime manifest is incomplete')
-        result['runtime'] = runtime
+        # Stopped building Mac components in CI. Preserve the existing immutable
+        # Mac archives in the runtime index for installed Mac clients.
+        platforms = dict(runtime['platforms'])
+        previous = current.get('runtime') or {}
+        if previous.get('schema') == 2 and 'macos-aarch64' in previous.get('platforms', {}):
+            platforms.setdefault('macos-aarch64', previous['platforms']['macos-aarch64'])
+        result['runtime'] = dict(runtime, platforms=platforms)
     if not result.get('version') or not result.get('platforms'):
         raise ValueError('Current stable.json has no launcher version/platforms; refusing to replace it')
     return result

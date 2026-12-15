@@ -52,6 +52,34 @@ class ComponentPackagingTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             merge(current, runtime={'schema': 1, 'platforms': {'windows-x86_64': []}})
 
+    def test_runtime_merge_keeps_previous_mac_but_launcher_new_version_never_claims_it(self):
+        mac = [{'id': 'adb', 'url': 'immutable-mac.zip', 'sha256': 'unchanged'}]
+        current = {'version': '3.1.4', 'platforms': {'darwin-aarch64': {'url': 'old-mac'}},
+                   'runtime': {'schema': 2, 'revision': 'old', 'platforms': {'macos-aarch64': mac}}}
+        fresh = {'schema': 2, 'revision': 'new', 'platforms': {'windows-x86_64': []}}
+        updated = merge(current, runtime=fresh,
+                        launcher={'version': '3.1.7', 'platforms': {'windows-x86_64': {}}})
+        self.assertEqual(updated['runtime']['platforms']['macos-aarch64'], mac)
+        self.assertEqual(updated['runtime']['revision'], 'new')
+        self.assertNotIn('macos-aarch64', fresh['platforms'])
+        self.assertNotIn('darwin-aarch64', updated['platforms'])
+
+    def test_runtime_fragment_merge_requires_linux_and_windows_only(self):
+        with tempfile.TemporaryDirectory() as directory:
+            d = Path(directory)
+            for platform in ('linux-x86_64', 'windows-x86_64'):
+                fragment = dict(schema=2, revision='r', deploy={},
+                                platforms={platform: [{'id': k} for k in ('git', 'adb')]})
+                (d / f'runtime-{platform}.json').write_text(json.dumps(fragment), encoding='utf-8')
+            result = d / 'result.out'
+            with patch('build_components.verify_artifact'):
+                merge_components(d, result)
+                self.assertEqual(set(json.loads(result.read_text())['platforms']),
+                                 {'linux-x86_64', 'windows-x86_64'})
+                (d / 'runtime-windows-x86_64.json').unlink()
+                with self.assertRaises(RuntimeError):
+                    merge_components(d, result)
+
     def test_deploy_file_listing_handles_unicode_paths_in_git_index(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

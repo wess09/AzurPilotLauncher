@@ -36,11 +36,6 @@ jobs:
             platform: windows-aarch64
             filename: 'AzurPilot_Setup_*_arm64.exe'
           - rid: AzurPilotLauncher
-            os: macos
-            arch: arm64
-            platform: darwin-aarch64
-            filename: 'AP-macOS-arm64.tar.xz'
-          - rid: AzurPilotLauncher
             os: linux
             arch: x64
             platform: linux-x86_64
@@ -55,11 +50,6 @@ jobs:
             arch: arm64
             platform: windows-aarch64
             filename: 'azurpilot-windows-aarch64-*.exe'
-          - rid: AzurPilotLauncherUpdater
-            os: macos
-            arch: arm64
-            platform: darwin-aarch64
-            filename: 'azurpilot-darwin-aarch64-*'
           - rid: AzurPilotLauncherUpdater
             os: linux
             arch: x64

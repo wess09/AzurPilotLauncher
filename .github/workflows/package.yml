@@ -83,8 +83,6 @@ jobs:
             platform: linux-x86_64
           - os: windows-latest
             platform: windows-x86_64
-          - os: macos-15
-            platform: macos-aarch64
     steps:
       # 日志脱敏：注册 URL 掩码清单（明文见 tools/ci/log-mask.txt；base64 藏在
       # 环境变量里，避免本步骤自身的日志先出现 URL）。掩码对本 job 之后的全部
@@ -223,7 +221,7 @@ jobs:
           import json, sys, time, urllib.error
           sys.path.insert(0, 'tools')
           from merge_stable_manifest import fetch_manifest
-          expected = json.load(open('runtime-manifest.json'))
+          expected = json.load(open('cf-worker/public/updata/stable.json'))['runtime']
           for attempt in range(10):
               try:
                   actual = fetch_manifest('https://launcher-api.azurpilot.com/updata/stable.json', timeout=15)
@@ -237,7 +235,7 @@ jobs:
               raise SystemExit('Published stable.json does not contain the expected runtime components')
           PY
 
-  # 前端产物单点构建：四个平台 package job 共用同一份 dist（产物与平台
+  # 前端产物单点构建：三个平台 package job 共用同一份 dist（产物与平台
   # 无关），避免 Windows ARM64 等平台重复执行缓慢的 npm 构建步骤。
   frontend-dist:
     runs-on: ubuntu-latest
@@ -284,10 +282,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # 正式发行所需的 Windows / Linux 和 Mac 独立建包；其它触发仍走原矩阵。
-        os: ${{ github.ref_type == 'tag' && !contains(github.ref_name, '-') && fromJSON('["ubuntu-22.04","windows-latest","windows-11-arm"]') || fromJSON('["ubuntu-22.04","macos-15","windows-latest","windows-11-arm"]') }}
+        os: [ubuntu-22.04, windows-latest, windows-11-arm]
 
-    steps: &package-steps
+    steps:
       # 日志脱敏：注册 URL 掩码清单（明文见 tools/ci/log-mask.txt；base64 藏在
       # 环境变量里，避免本步骤自身的日志先出现 URL）。掩码对本 job 之后的全部
       # 日志生效；修改清单后需重新 base64 并同步两个 workflow 的所有 job。
@@ -504,15 +501,6 @@ jobs:
             esac
             mkdir -p launcher-updater
             cp target/release/azurpilot "launcher-updater/azurpilot-linux-$arch_key"
-          macos: |
-            arch=$(uname -m)
-            case "$arch" in
-              x86_64) arch_key="x86_64" ;;
-              aarch64|arm64) arch_key="aarch64" ;;
-              *) echo "Unsupported architecture: $arch"; exit 1 ;;
-            esac
-            mkdir -p launcher-updater
-            cp target/release/azurpilot "launcher-updater/azurpilot-darwin-$arch_key"
           windows: |
             $arch = $env:PROCESSOR_ARCHITECTURE.ToLower()
             if ($arch -eq "amd64") { $arch = "x86_64" }
@@ -564,26 +552,15 @@ jobs:
           gh release upload canary "${files[@]}" --clobber
 
 
-  package-macos:
-    if: github.repository == 'wess09/AzurPilotLauncher' && github.ref_type == 'tag' && !contains(github.ref_name, '-')
-    needs: [runtime-revision, frontend-dist]
-    runs-on: ${{ matrix.os }}
-    permissions:
-      contents: read
-    strategy:
-      matrix:
-        os: [macos-15]
-    steps: *package-steps
-
-  # 正式版先发布已就绪的 Windows / Linux；Mac 尚在队列也没有依赖关系。
+  # 正式版发布 Windows x64 / ARM64 和 Linux x64。
   release-launcher:
     if: ${{ !cancelled() && github.repository == 'wess09/AzurPilotLauncher' && github.ref_type == 'tag' && !contains(github.ref_name, '-') && needs.package.result == 'success' }}
     needs: package
     runs-on: ubuntu-latest
-    concurrency: &launcher-release-lock
+    concurrency:
       group: launcher-release-assets
       cancel-in-progress: false
-    permissions: &launcher-release-permissions
+    permissions:
       contents: write
       actions: write
     env:
@@ -592,7 +569,7 @@ jobs:
       MIRROR_PLATFORMS: 'linux-x86_64,windows-x86_64,windows-aarch64'
     outputs:
       published: ${{ steps.upload.outputs.published }}
-    steps: &launcher-release-steps
+    steps:
       - name: Register log masks
         shell: bash
         env:
@@ -633,23 +610,6 @@ jobs:
           if [[ "$RELEASE_LANE" == core ]]; then
             gh workflow run --repo "$GITHUB_REPOSITORY" mirrorchyan_release_note.yml -f tag="$GITHUB_REF_NAME"
           fi
-
-  release-launcher-macos:
-    if: >-
-      !cancelled() && github.repository == 'wess09/AzurPilotLauncher' && github.ref_type == 'tag' && !contains(github.ref_name, '-') &&
-      needs.package-macos.result == 'success' && needs.release-launcher.result == 'success' &&
-      needs.release-launcher.outputs.published == 'true'
-    needs: [package-macos, release-launcher]
-    runs-on: ubuntu-latest
-    concurrency: *launcher-release-lock
-    permissions: *launcher-release-permissions
-    env:
-      RELEASE_LANE: macos
-      ARTIFACT_RUNNERS: macos-15
-      MIRROR_PLATFORMS: darwin-aarch64
-    outputs:
-      published: ${{ steps.upload.outputs.published }}
-    steps: *launcher-release-steps
 
   # 一次性修复：给线上 stable.json 各平台补齐 cnb_url/gitcode_url 真实直链。
   # 不改 payload/tag/Release，其余字段原样保留。
@@ -748,15 +708,15 @@ jobs:
           exit 1
 
   deploy-launcher-update:
-    # 旧客户端按同一个全局 version 检查更新，缺本机平台会阻塞启动。
-    # GitHub / Mirror 已可先发；只有四平台同版本就绪才更新共享 stable.json。
+    # 只等正式支持的三项产物；金丝雀仍只写 canary 字段。
     if: >-
-      always() && !cancelled() && needs.package.result == 'success' &&
-      ((github.repository == 'wess09/AzurPilotLauncher' && github.ref_type == 'tag' && !contains(github.ref_name, '-') && needs.package-macos.result == 'success' &&
-        needs.release-launcher-macos.result == 'success' && needs.release-launcher-macos.outputs.published == 'true') ||
+      !cancelled() && needs.package.result == 'success' &&
+      ((github.repository == 'wess09/AzurPilotLauncher' && github.ref_type == 'tag' &&
+        !contains(github.ref_name, '-') && needs.release-launcher.result == 'success' &&
+        needs.release-launcher.outputs.published == 'true') ||
        (github.event_name == 'push' && github.ref == 'refs/heads/main' &&
-        needs.package-macos.result == 'skipped' && needs.release-launcher-macos.result == 'skipped'))
-    needs: [package, package-macos, release-launcher-macos]
+        needs.release-launcher.result == 'skipped'))
+    needs: [package, release-launcher]
     permissions:
       contents: write
     concurrency:
@@ -864,13 +824,12 @@ jobs:
           )
           if not files or any(file.stat().st_size == 0 for file in files):
               raise SystemExit("Missing or empty launcher payload")
-          if os.environ["GITHUB_REF_TYPE"] == "tag":
-              required = {
-                  "azurpilot-windows-x86_64.exe", "azurpilot-windows-aarch64.exe",
-                  "azurpilot-linux-x86_64", "azurpilot-darwin-aarch64",
-              }
-              if {file.name for file in files} != required:
-                  raise SystemExit("Shared stable.json requires all four same-version payloads")
+          required = {
+              "azurpilot-windows-x86_64.exe", "azurpilot-windows-aarch64.exe",
+              "azurpilot-linux-x86_64",
+          }
+          if {file.name for file in files} != required:
+              raise SystemExit("Launcher manifest requires the three same-version Windows/Linux payloads")
 
           def versioned_name(name: str) -> str:
               if name.endswith(".exe"):
