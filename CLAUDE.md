@@ -16,7 +16,7 @@ cargo tauri dev                         # 自动启动 Vite，支持热更新
 npm --prefix frontend test
 npm --prefix frontend run build         # tsc + Vite
 cargo check --locked --all-targets
-cargo test --locked --all-targets        # Windows 需管理员终端
+cargo test --locked --all-targets        # 全平台通用，无需管理员终端
 cargo build --locked --release --features custom-protocol
 ```
 
@@ -99,7 +99,7 @@ locales/
 Windows 和 Linux 移除原生窗口装饰（`set_decorations(false)`），通过 `page_load_injector` 在每个页面加载完成后注入自定义标题栏 JS（红绿灯按钮 + 拖拽区域）。macOS 保留原生标题栏。注入脚本还会：
 - 覆盖 `window.saveAs` 使其通过 Tauri 的 `save_as` 命令保存文件
 - 阻止浏览器后退（`history.pushState` + `popstate` 监听）
-- Windows 上拦截 `<input type="file">` 点击：提权 WebView2 不弹系统文件选择框（WebView2 不支持管理员运行），改为调用 `pick_webui_files` 命令由宿主弹出原生对话框，读取文件后以 `DataTransfer` 回填 input 并派发 `change` 事件
+- Windows 上拦截 `<input type="file">` 点击：兼容用户手动以管理员运行 WebView2 时不弹系统文件选择框的情况（WebView2 不支持管理员运行），改为调用 `pick_webui_files` 命令由宿主弹出原生对话框，读取文件后以 `DataTransfer` 回填 input 并派发 `change` 事件
 
 ### 窗口关闭行为
 
@@ -153,7 +153,7 @@ AzurPilot 启动模拟器时根据 `AP_LAUNCHER_JOB_BREAKAWAY=1` 或兼容别名
 - 额外的 `worker` 任务用临时清单执行 `bash cf-worker/deploy.sh --dry-run`，校验 Cloudflare Worker 配置保持纯静态（无 `main`）
 - 同一事件/分支的新运行取消旧运行；单个矩阵任务失败不取消其他平台，超时为 45 分钟
 - 使用 `build.rs` 的 uv/mTLS 空占位符，不需要发布密钥，也不执行打包或部署
-- Windows 托管 runner 以管理员身份运行，满足启动器 manifest 要求；本地纯组件测试亦可使用 RunAsInvoker
+- Windows 托管 runner 与本地测试均不需要管理员权限，manifest 为 `asInvoker`
 - 可在 GitHub Actions 中选择 **Test AzurPilot → Run workflow** 手动运行；本地使用上述两条 Cargo 命令复现
 
 GitHub Actions 打包、运行组件与统一清单发布见 [部署引导组件](docs/runtime-components.md)。该工作流会生成轻量启动器归档、git/adb 两类组件 ZIP 与 deploy 引导清单，全部完成后再发布 `stable.json`；GitHub/CNB 不另存组件 JSON。Python 版本在用户机器上由内嵌 uv 解析最新稳定 3.14 补丁版；CI 不运行 npm、uv 或 Python 安装。
