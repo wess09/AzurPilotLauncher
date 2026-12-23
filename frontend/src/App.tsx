@@ -341,11 +341,11 @@ export function App({ defaultAccentColor = "#4cc2ff" }: { defaultAccentColor?: s
   };
   return (
     <div className={styles.shell}>
-      {disableBackgroundVideo ? (
-        <img className={styles.backgroundStill}
-          src={posterSrc}
-          alt="" aria-hidden="true" />
-      ) : (
+      {/* 静态背景图始终作为底层：系统开启“减弱动态效果”时 CSS 隐藏视频，仍能看到静图。 */}
+      <img className={styles.backgroundStill}
+        src={posterSrc}
+        alt="" aria-hidden="true" />
+      {!disableBackgroundVideo && (
         <video
           ref={video}
           className={styles.background}

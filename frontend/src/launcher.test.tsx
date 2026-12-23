@@ -330,6 +330,27 @@ describe("launcher actions", () => {
     fireEvent.click(screen.getByRole("button", { name: "Settings" }));
     expect(await screen.findByText("Reduced motion is on. The background shows a still frame.")).toBeTruthy();
   });
+  it("keeps the still background visible when the system prefers reduced motion", async () => {
+    bridge.native = true;
+    vi.stubGlobal("__TAURI_INTERNALS__", {
+      convertFileSrc: (filePath: string) => `http://asset.localhost/${encodeURIComponent(filePath)}`,
+    });
+    window.matchMedia = vi.fn().mockReturnValue({
+      matches: true,
+      addEventListener() {},
+      removeEventListener() {},
+    });
+    bridge.command.mockImplementation(async (name: string) => name === "settings_get" ? {
+      customBackgroundImage: "C:/backgrounds/poster.webp",
+    } : undefined);
+    await mount();
+    const still = document.querySelector('img[aria-hidden="true"]');
+    expect(still?.getAttribute("src")).toContain(encodeURIComponent("C:/backgrounds/poster.webp"));
+    const video = document.querySelector("video");
+    expect(video).not.toBeNull();
+    expect(video?.pause).toHaveBeenCalled();
+    expect(video?.play).not.toHaveBeenCalled();
+  });
   it("accepts an accent color typed one character at a time", async () => {
     const settings = { accentColor: null };
     bridge.command.mockImplementation(async (name: string, args?: { settings: unknown }) => {
