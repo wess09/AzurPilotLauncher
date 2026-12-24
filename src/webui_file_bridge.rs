@@ -1,9 +1,9 @@
-//! 提权 WebView2 的 `<input type="file">` 宿主侧桥接。
+//! WebView2 在管理员运行时 `<input type="file">` 的宿主侧桥接。
 //!
 //! WebView2 官方不支持以管理员身份运行，提权宿主内页面点击文件输入时
 //! 系统文件选择框会被静默忽略（MicrosoftEdge/WebView2Feedback#734、#802）。
-//! 启动器 Windows 清单固定为 `requireAdministrator`，内嵌 WebUI 的
-//! 「选择本机配置文件」因此没有反应。
+//! 启动器 Windows 清单为 `asInvoker` 默认不提权，但用户仍可能手动以管理员
+//! 身份启动；保留此桥接以确保「选择本机配置文件」在该场景下也可用。
 //!
 //! 注入脚本拦截文件输入的点击，经 [`pick_webui_files`] 在 Rust 侧弹出原生
 //! 文件对话框，读取所选文件后以 `DataTransfer` 回填到 input 并派发

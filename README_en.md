@@ -364,7 +364,7 @@ graph TD
         <img src="https://img.shields.io/badge/Step-02-indigo?style=flat-square" alt="Step 2"><br>
         <h4>Extract &amp; Launch</h4>
       </div>
-      Run <code>AzurPilot.exe</code> on Windows (administrator required); open <code>AzurPilot.app</code> on macOS; run <code>AzurPilot</code> on Linux.
+      Run <code>AzurPilot.exe</code> on Windows; open <code>AzurPilot.app</code> on macOS; run <code>AzurPilot</code> on Linux.
     </td>
     <td width="25%" valign="top">
       <div align="center">

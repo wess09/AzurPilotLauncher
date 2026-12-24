@@ -364,7 +364,7 @@ graph TD
         <img src="https://img.shields.io/badge/步驟-02-indigo?style=flat-square" alt="Step 2"><br>
         <h4>解壓縮並啟動</h4>
       </div>
-      Windows 執行 <code>AzurPilot.exe</code>（需管理員權限）；macOS 開啟 <code>AzurPilot.app</code>；Linux 執行 <code>AzurPilot</code>。
+      Windows 執行 <code>AzurPilot.exe</code>；macOS 開啟 <code>AzurPilot.app</code>；Linux 執行 <code>AzurPilot</code>。
     </td>
     <td width="25%" valign="top">
       <div align="center">

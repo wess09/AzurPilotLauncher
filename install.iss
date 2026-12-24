@@ -109,7 +109,7 @@ Filename: "{tmp}\MicrosoftEdgeWebview2Setup.exe"; \
   Flags: waituntilterminated skipifdoesntexist; \
   Check: ShouldInstallRuntime
 
-; postinstall 默认使用未提升的原用户；启动器要求管理员权限时会触发错误 740。
+; postinstall 使用未提升的原用户启动；启动器 manifest 为 asInvoker，不会触发错误 740。
 Filename: "{app}\AzurPilot.exe"; \
   Description: "{cm:LaunchProgram,AzurPilot}"; \
   WorkingDir: "{app}"; \

@@ -111,11 +111,16 @@ body {
   inset: 0;
   width: 100%;
   height: 100%;
-  z-index: -2;
+}
+.backgroundStill {
+  z-index: -3;
 }
 .background,
 .backgroundStill {
   object-fit: cover;
+}
+.background {
+  z-index: -2;
 }
 .shade {
   z-index: -1;
@@ -1165,6 +1170,7 @@ body {
   }
 }
 @media (prefers-reduced-motion: reduce) {
+  /* 隐藏视频后由底层 .backgroundStill 静图兜底，避免背景全空。 */
   .background {
     visibility: hidden;
   }

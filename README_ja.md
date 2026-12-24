@@ -364,7 +364,7 @@ graph TD
         <img src="https://img.shields.io/badge/ステップ-02-indigo?style=flat-square" alt="Step 2"><br>
         <h4>解凍して起動</h4>
       </div>
-      Windows は <code>AzurPilot.exe</code> を実行（管理者権限が必要）。macOS は <code>AzurPilot.app</code> を開く。Linux は <code>AzurPilot</code> を実行します。
+      Windows は <code>AzurPilot.exe</code> を実行。macOS は <code>AzurPilot.app</code> を開く。Linux は <code>AzurPilot</code> を実行します。
     </td>
     <td width="25%" valign="top">
       <div align="center">

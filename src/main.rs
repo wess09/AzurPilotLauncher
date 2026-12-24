@@ -55,7 +55,7 @@ mod crash_report;
 mod setup;
 /// 窗口工具（控制台附着状态等平台辅助）。
 mod window_util;
-/// 提权 WebView2 的 `<input type="file">` 宿主侧桥接。
+/// WebView2 在管理员运行时 `<input type="file">` 的宿主侧桥接。
 mod webui_file_bridge;
 
 #[macro_use]

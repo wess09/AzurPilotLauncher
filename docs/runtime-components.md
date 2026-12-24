@@ -89,7 +89,7 @@ cargo test --locked --all-targets
 cargo test real_uv_empty_install_and_repair -- --ignored --test-threads=1
 ```
 
-Windows 的正式 manifest 保持 `requireAdministrator`；组件测试可用 `__COMPAT_LAYER=RunAsInvoker` 以当前权限运行。debug 构建可用 `AZURPILOT_REPO_DIR` 指定空的安装测试目录，用 `AZURPILOT_STABLE_MANIFEST` 指定包含 `runtime` 的本地 HTTP 测试清单；`AZURPILOT_BOOTSTRAP_UV` 指向本地 uv 二进制即可内嵌验证。
+Windows 的正式 manifest 为 `asInvoker`，不强制管理员权限；组件测试无需额外兼容层即可运行。debug 构建可用 `AZURPILOT_REPO_DIR` 指定空的安装测试目录，用 `AZURPILOT_STABLE_MANIFEST` 指定包含 `runtime` 的本地 HTTP 测试清单；`AZURPILOT_BOOTSTRAP_UV` 指向本地 uv 二进制即可内嵌验证。
 
 ## 自动选源与命名设置
 

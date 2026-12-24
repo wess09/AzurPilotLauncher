@@ -48,9 +48,6 @@ Unix 仍使用现有进程组逻辑。
 测试通过已打开的专用进程句柄清理伪模拟器，不操作真实模拟器。
 AzurPilot 侧的 `tests.test_emulator_process_lifetime` 验证能力判断、环境清理、同步管理命令与失败分支。
 
-启动器的 Windows 清单要求管理员权限，未提权时完整测试程序会因错误 740 无法启动。
-可在临时 Cargo 测试项目中通过 `#[path]` 加载原始 `backend_process.rs` 与 `window_util.rs`
-运行同一组生命周期测试；这只隔离测试壳，不修改生产清单。完整项目编译另用
-`cargo check --locked --all-targets` 验证，不能把测试壳通过当作全部启动器测试通过。
+启动器的 Windows 清单为 `asInvoker`，不强制提权，未提权时完整测试程序也能正常启动。
 
 系统语义参考：[Microsoft Job Objects](https://learn.microsoft.com/en-us/windows/win32/procthread/job-objects)。
