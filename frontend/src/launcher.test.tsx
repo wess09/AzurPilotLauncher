@@ -9,6 +9,7 @@ import {
 } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { App } from "./App";
+import backgroundPoster from "../../bg/loading.webp";
 import { acceptSnapshot, type LauncherSettings, type Snapshot } from "./types";
 import { translator, localeKeys } from "./i18n";
 import dictionaries from "virtual:launcher-locales";
@@ -312,6 +313,60 @@ describe("launcher actions", () => {
     expect(video.src).not.toContain(encodeURIComponent(path));
     expect(screen.getByText("This video couldn’t play. Try an H.264 MP4 file.")).toBeTruthy();
   });
+  it("reloads the still image when the selected image reuses its saved path", async () => {
+    const path = "C:/backgrounds/background_image.webp";
+    bridge.native = true;
+    vi.stubGlobal("__TAURI_INTERNALS__", {
+      convertFileSrc: (filePath: string) => `http://asset.localhost/${encodeURIComponent(filePath)}`,
+    });
+    let settings: Partial<LauncherSettings> = { customBackgroundImage: path };
+    bridge.command.mockImplementation(async (name: string, args?: { settings: typeof settings }) => {
+      if (name === "pick_background_file") return path;
+      if (name === "settings_set" && args) settings = args.settings;
+      if (name === "settings_get" || name === "settings_set") return settings;
+    });
+    await mount();
+    const still = document.querySelector<HTMLImageElement>('img[aria-hidden="true"]')!;
+    await waitFor(() => expect(still.src).toContain(encodeURIComponent(path)));
+    const firstSrc = still.src;
+    fireEvent.click(screen.getByRole("button", { name: "Settings" }));
+    const choose = await screen.findByText("Choose file", {
+      selector: 'button[aria-label="Custom background image"]',
+    });
+    fireEvent.click(choose);
+    await waitFor(() => expect(still.src).not.toBe(firstSrc));
+    expect(still.src).toContain(encodeURIComponent(path));
+    expect(document.querySelector("video")?.poster).toBe(still.src);
+  });
+  it.each([
+    { system: true, launcher: false },
+    { system: false, launcher: true },
+    { system: false, launcher: false },
+  ])("uses a static fallback for GIF according to motion preferences %o", async ({ system, launcher }) => {
+    const path = "C:/backgrounds/background_image.GIF";
+    bridge.native = true;
+    vi.stubGlobal("__TAURI_INTERNALS__", {
+      convertFileSrc: (filePath: string) => `http://asset.localhost/${encodeURIComponent(filePath)}`,
+    });
+    vi.mocked(window.matchMedia).mockReturnValue({
+      matches: system,
+      addEventListener() {},
+      removeEventListener() {},
+    } as unknown as MediaQueryList);
+    bridge.command.mockImplementation(async (name: string) => name === "settings_get" ? {
+      customBackgroundImage: path,
+      reducedMotion: launcher,
+      disableBackgroundVideo: true,
+    } : undefined);
+    await mount();
+    const still = document.querySelector('img[aria-hidden="true"]')!;
+    await waitFor(() => expect(document.querySelector("video")).toBeNull());
+    if (system || launcher) {
+      expect(still.getAttribute("src")).toBe(backgroundPoster);
+    } else {
+      await waitFor(() => expect(still.getAttribute("src")).toContain(encodeURIComponent(path)));
+    }
+  });
   it("shows the selected video as a still frame under reduced motion", async () => {
     bridge.native = true;
     vi.stubGlobal("__TAURI_INTERNALS__", {
@@ -330,7 +385,7 @@ describe("launcher actions", () => {
     fireEvent.click(screen.getByRole("button", { name: "Settings" }));
     expect(await screen.findByText("Reduced motion is on. The background shows a still frame.")).toBeTruthy();
   });
-  it("keeps the still background visible when the system prefers reduced motion", async () => {
+  it("keeps a still background mounted and pauses video under system reduced motion", async () => {
     bridge.native = true;
     vi.stubGlobal("__TAURI_INTERNALS__", {
       convertFileSrc: (filePath: string) => `http://asset.localhost/${encodeURIComponent(filePath)}`,

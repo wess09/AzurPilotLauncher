@@ -68,7 +68,10 @@ export function App({ defaultAccentColor = "#4cc2ff" }: { defaultAccentColor?: s
   const [reducedMotion, setReducedMotion] = useState(false);
   const [audioEnabled, setAudioEnabled] = useState(false);
   const [disableBackgroundVideo, setDisableBackgroundVideo] = useState(false);
-  const [customBackgroundImage, setCustomBackgroundImage] = useState<string | null>(null);
+  const [customBackgroundImage, setCustomBackgroundImage] = useState(() => ({
+    path: null as string | null,
+    revision: Date.now(),
+  }));
   const [customBackgroundVideo, setCustomBackgroundVideo] = useState(() => ({
     path: null as string | null,
     revision: Date.now(),
@@ -80,8 +83,11 @@ export function App({ defaultAccentColor = "#4cc2ff" }: { defaultAccentColor?: s
     : null;
   const videoFailed = customVideoSrc !== null && customVideoSrc === failedVideoSrc;
   const videoSrc = !videoFailed && customVideoSrc ? customVideoSrc : background;
-  const posterSrc = native && customBackgroundImage
-    ? convertFileSrc(customBackgroundImage)
+  // GIF 不受 CSS 动画开关控制；减弱动态效果时使用内置静态背景。
+  const imagePath = customBackgroundImage.path;
+  const posterSrc = native && imagePath &&
+    !((reducedMotion || systemReducedMotion) && /\.gif$/i.test(imagePath))
+    ? `${convertFileSrc(imagePath)}?v=${customBackgroundImage.revision}`
     : backgroundPoster;
   const t = useMemo(
     () => translator(localeOverride ?? context.locale),
@@ -108,7 +114,10 @@ export function App({ defaultAccentColor = "#4cc2ff" }: { defaultAccentColor?: s
           setReducedMotion(!!s?.reducedMotion);
           setAudioEnabled(!!s?.audioEnabled);
           setDisableBackgroundVideo(!!s?.disableBackgroundVideo);
-          setCustomBackgroundImage(s?.customBackgroundImage ?? null);
+          setCustomBackgroundImage((current) => ({
+            ...current,
+            path: s?.customBackgroundImage ?? null,
+          }));
           setCustomBackgroundVideo((current) => ({
             ...current,
             path: s?.customBackgroundVideo ?? null,
@@ -714,6 +723,13 @@ export function App({ defaultAccentColor = "#4cc2ff" }: { defaultAccentColor?: s
           onReducedMotionChange={setReducedMotion}
           onAudioChange={setAudioEnabled}
           onDisableBackgroundVideoChange={setDisableBackgroundVideo}
+          onCustomBackgroundImageChange={(path) => {
+            // 图片也会复用保存路径；选中同格式新图片时强制刷新。
+            setCustomBackgroundImage(({ revision }) => ({
+              path,
+              revision: Math.max(Date.now(), revision + 1),
+            }));
+          }}
           onCustomBackgroundVideoChange={(path) => {
             // 同格式文件共用保存路径，每次选择仍需重新加载媒体。
             setCustomBackgroundVideo(({ revision }) => ({

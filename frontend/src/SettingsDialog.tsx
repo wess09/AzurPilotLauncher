@@ -145,6 +145,7 @@ export function SettingsDialog({
   onReducedMotionChange,
   onAudioChange,
   onDisableBackgroundVideoChange,
+  onCustomBackgroundImageChange,
   onCustomBackgroundVideoChange,
   onCheckNetwork,
   onClose,
@@ -192,6 +193,7 @@ export function SettingsDialog({
   onReducedMotionChange?: (reduced: boolean) => void;
   onAudioChange?: (enabled: boolean) => void;
   onDisableBackgroundVideoChange?: (disabled: boolean) => void;
+  onCustomBackgroundImageChange?: (path: string | null) => void;
   onCustomBackgroundVideoChange?: (path: string | null) => void;
   onCheckNetwork: () => void;
   onClose: () => void;
@@ -266,6 +268,8 @@ export function SettingsDialog({
         onDisableBackgroundVideoChange?.(
           saved?.disableBackgroundVideo ?? patch.disableBackgroundVideo ?? false,
         );
+      if (patch.customBackgroundImage !== undefined)
+        onCustomBackgroundImageChange?.(saved?.customBackgroundImage ?? patch.customBackgroundImage);
       if (patch.customBackgroundVideo !== undefined)
         onCustomBackgroundVideoChange?.(saved?.customBackgroundVideo ?? patch.customBackgroundVideo);
       if (patch.accentColor !== undefined || patch.customBackgroundImage !== undefined) {
