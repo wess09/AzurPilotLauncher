@@ -47,6 +47,37 @@ const mainIcons: Record<string, ComponentType> = {
   retry_backend_connection: ArrowClockwise16Filled,
 };
 
+// Capture the browser-decoded still frame without reading or re-encoding the selected image.
+function FrozenBackground({ src }: { src: string }) {
+  const canvas = useRef<HTMLCanvasElement>(null);
+  const [ready, setReady] = useState(false);
+  useEffect(() => {
+    const image = new Image();
+    image.onload = () => {
+      const frame = canvas.current;
+      if (!frame) return;
+      frame.width = image.naturalWidth;
+      frame.height = image.naturalHeight;
+      const ctx = frame.getContext("2d");
+      if (ctx) {
+        ctx.drawImage(image, 0, 0);
+        setReady(true);
+      }
+      image.onload = null;
+      image.removeAttribute("src");
+    };
+    image.src = src;
+    return () => {
+      image.onload = null;
+      image.removeAttribute("src");
+    };
+  }, [src]);
+  return <>
+    {!ready && <img className={styles.backgroundStill} src={backgroundPoster} alt="" aria-hidden="true" />}
+    <canvas className={styles.backgroundStill} ref={canvas} hidden={!ready} aria-hidden="true" />
+  </>;
+}
+
 export function App({ defaultAccentColor = "#4cc2ff" }: { defaultAccentColor?: string } = {}) {
   const [context, setContext] = useState<Context>({
     locale: "zh-CN",
@@ -83,12 +114,12 @@ export function App({ defaultAccentColor = "#4cc2ff" }: { defaultAccentColor?: s
     : null;
   const videoFailed = customVideoSrc !== null && customVideoSrc === failedVideoSrc;
   const videoSrc = !videoFailed && customVideoSrc ? customVideoSrc : background;
-  // GIF 不受 CSS 动画开关控制；减弱动态效果时使用内置静态背景。
   const imagePath = customBackgroundImage.path;
-  const posterSrc = native && imagePath &&
-    !((reducedMotion || systemReducedMotion) && /\.gif$/i.test(imagePath))
+  const customImageSrc = native && imagePath
     ? `${convertFileSrc(imagePath)}?v=${customBackgroundImage.revision}`
-    : backgroundPoster;
+    : null;
+  const freezeBackground = customImageSrc !== null && (reducedMotion || systemReducedMotion);
+  const posterSrc = customImageSrc ?? backgroundPoster;
   const t = useMemo(
     () => translator(localeOverride ?? context.locale),
     [localeOverride, context.locale],
@@ -351,15 +382,15 @@ export function App({ defaultAccentColor = "#4cc2ff" }: { defaultAccentColor?: s
   return (
     <div className={styles.shell}>
       {/* 静态背景图始终作为底层：系统开启“减弱动态效果”时 CSS 隐藏视频，仍能看到静图。 */}
-      <img className={styles.backgroundStill}
-        src={posterSrc}
-        alt="" aria-hidden="true" />
+      {freezeBackground
+        ? <FrozenBackground key={posterSrc} src={posterSrc} />
+        : <img className={styles.backgroundStill} src={posterSrc} alt="" aria-hidden="true" />}
       {!disableBackgroundVideo && (
         <video
           ref={video}
           className={styles.background}
           src={videoSrc}
-          poster={videoSrc === background ? posterSrc : undefined}
+          poster={videoSrc === background && !freezeBackground ? posterSrc : undefined}
           preload="auto"
           onError={videoSrc === customVideoSrc ? () => setFailedVideoSrc(videoSrc) : undefined}
           loop

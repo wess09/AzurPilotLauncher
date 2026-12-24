@@ -91,6 +91,25 @@ const mount = async () => {
   render(<App />);
   await screen.findByRole("button", { name: /Run$/ });
 };
+// jsdom does not decode media or paint canvas; drive its load boundary explicitly.
+function backgroundFrames() {
+  const images: HTMLImageElement[] = [];
+  const drawImage = vi.fn();
+  vi.stubGlobal("Image", function () {
+    const image = document.createElement("img");
+    Object.defineProperties(image, {
+      naturalWidth: { value: 240 },
+      naturalHeight: { value: 120 },
+    });
+    images.push(image);
+    return image;
+  });
+  vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(
+    { drawImage } as unknown as CanvasRenderingContext2D,
+  );
+  return { images, drawImage };
+}
+
 const send = (s: Partial<Snapshot>) =>
   act(() => bridge.receive({ ...ready(), sequence: 2, ...s }));
 
@@ -314,6 +333,11 @@ describe("launcher actions", () => {
     expect(screen.getByText("This video couldn’t play. Try an H.264 MP4 file.")).toBeTruthy();
   });
   it("reloads the still image when the selected image reuses its saved path", async () => {
+    vi.mocked(window.matchMedia).mockReturnValue({
+      matches: false,
+      addEventListener() {},
+      removeEventListener() {},
+    } as unknown as MediaQueryList);
     const path = "C:/backgrounds/background_image.webp";
     bridge.native = true;
     vi.stubGlobal("__TAURI_INTERNALS__", {
@@ -339,11 +363,13 @@ describe("launcher actions", () => {
     expect(document.querySelector("video")?.poster).toBe(still.src);
   });
   it.each([
-    { system: true, launcher: false },
-    { system: false, launcher: true },
-    { system: false, launcher: false },
-  ])("uses a static fallback for GIF according to motion preferences %o", async ({ system, launcher }) => {
-    const path = "C:/backgrounds/background_image.GIF";
+    { extension: "PNG", system: true, launcher: false },
+    { extension: "webp", system: false, launcher: true },
+    { extension: "avif", system: true, launcher: false },
+    { extension: "GIF", system: false, launcher: true },
+    { extension: "GIF", system: false, launcher: false },
+  ])("keeps each selected image without animating under reduced motion %o", async ({ extension, system, launcher }) => {
+    const path = `C:/backgrounds/background_image.${extension}`;
     bridge.native = true;
     vi.stubGlobal("__TAURI_INTERNALS__", {
       convertFileSrc: (filePath: string) => `http://asset.localhost/${encodeURIComponent(filePath)}`,
@@ -353,19 +379,62 @@ describe("launcher actions", () => {
       addEventListener() {},
       removeEventListener() {},
     } as unknown as MediaQueryList);
+    const { images, drawImage } = backgroundFrames();
     bridge.command.mockImplementation(async (name: string) => name === "settings_get" ? {
       customBackgroundImage: path,
       reducedMotion: launcher,
       disableBackgroundVideo: true,
     } : undefined);
     await mount();
-    const still = document.querySelector('img[aria-hidden="true"]')!;
     await waitFor(() => expect(document.querySelector("video")).toBeNull());
     if (system || launcher) {
-      expect(still.getAttribute("src")).toBe(backgroundPoster);
+      const frame = document.querySelector<HTMLCanvasElement>('canvas[aria-hidden="true"]')!;
+      expect(frame.hidden).toBe(true);
+      expect(document.querySelector('img[aria-hidden="true"]')?.getAttribute("src")).toBe(backgroundPoster);
+      const image = images.find((i) => i.src.includes(encodeURIComponent(path)))!;
+      expect(image).toBeTruthy();
+      fireEvent.load(image);
+      expect(drawImage).toHaveBeenCalledWith(image, 0, 0);
+      expect(frame.width).toBe(240);
+      expect(frame.height).toBe(120);
+      expect(frame.hidden).toBe(false);
+      // No fallback poster behind the selected image's transparent areas.
+      expect(document.querySelector('img[aria-hidden="true"]')).toBeNull();
     } else {
-      await waitFor(() => expect(still.getAttribute("src")).toContain(encodeURIComponent(path)));
+      expect(document.querySelector("canvas")).toBeNull();
+      expect(document.querySelector('img[aria-hidden="true"]')?.getAttribute("src")).toContain(encodeURIComponent(path));
+      expect(drawImage).not.toHaveBeenCalled();
     }
+  });
+  it("captures a new still frame after replacing an image at the same path", async () => {
+    const path = "C:/backgrounds/background_image.webp";
+    bridge.native = true;
+    vi.stubGlobal("__TAURI_INTERNALS__", {
+      convertFileSrc: (filePath: string) => `http://asset.localhost/${encodeURIComponent(filePath)}`,
+    });
+    const { images, drawImage } = backgroundFrames();
+    let settings: Partial<LauncherSettings> = { customBackgroundImage: path, disableBackgroundVideo: true };
+    bridge.command.mockImplementation(async (name: string, args?: { settings: typeof settings }) => {
+      if (name === "pick_background_file") return path;
+      if (name === "settings_set" && args) settings = args.settings;
+      if (name === "settings_get" || name === "settings_set") return settings;
+    });
+    await mount();
+    const firstImage = images.find((i) => i.src.includes(encodeURIComponent(path)))!;
+    const firstSrc = firstImage.src;
+    const firstFrame = document.querySelector<HTMLCanvasElement>('canvas[aria-hidden="true"]')!;
+    fireEvent.load(firstImage);
+    expect(firstFrame.hidden).toBe(false);
+    fireEvent.click(screen.getByRole("button", { name: "Settings" }));
+    fireEvent.click(await screen.findByText("Choose file", { selector: 'button[aria-label="Custom background image"]' }));
+    await waitFor(() => expect(images.some((i) => i.src.includes(encodeURIComponent(path)) && i.src !== firstSrc)).toBe(true));
+    const nextImage = images.find((i) => i.src.includes(encodeURIComponent(path)) && i.src !== firstSrc)!;
+    const nextFrame = document.querySelector<HTMLCanvasElement>('canvas[aria-hidden="true"]')!;
+    expect(nextFrame).not.toBe(firstFrame);
+    expect(nextFrame.hidden).toBe(true);
+    fireEvent.load(nextImage);
+    expect(drawImage).toHaveBeenCalledWith(nextImage, 0, 0);
+    expect(nextFrame.hidden).toBe(false);
   });
   it("shows the selected video as a still frame under reduced motion", async () => {
     bridge.native = true;
@@ -398,11 +467,16 @@ describe("launcher actions", () => {
     bridge.command.mockImplementation(async (name: string) => name === "settings_get" ? {
       customBackgroundImage: "C:/backgrounds/poster.webp",
     } : undefined);
+    const { images, drawImage } = backgroundFrames();
     await mount();
-    const still = document.querySelector('img[aria-hidden="true"]');
-    expect(still?.getAttribute("src")).toContain(encodeURIComponent("C:/backgrounds/poster.webp"));
+    const image = images.find((i) => i.src.includes(encodeURIComponent("C:/backgrounds/poster.webp")))!;
+    expect(image).toBeTruthy();
+    fireEvent.load(image);
+    expect(drawImage).toHaveBeenCalledWith(image, 0, 0);
+    expect(document.querySelector<HTMLCanvasElement>('canvas[aria-hidden="true"]')?.hidden).toBe(false);
     const video = document.querySelector("video");
     expect(video).not.toBeNull();
+    expect(video?.hasAttribute("poster")).toBe(false);
     expect(video?.pause).toHaveBeenCalled();
     expect(video?.play).not.toHaveBeenCalled();
   });
